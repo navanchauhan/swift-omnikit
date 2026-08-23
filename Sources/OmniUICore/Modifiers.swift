@@ -77,6 +77,32 @@ private func _omniColor(from style: any ShapeStyle) -> Color {
 
 @MainActor
 public extension View {
+    /// Adwaita-compatible inspector presentation. The inspector is rendered as
+    /// a trailing pane while its binding is active.
+    @ViewBuilder
+    func inspector<Inspector: View>(
+        isPresented: Binding<Bool>,
+        @ViewBuilder content: () -> Inspector
+    ) -> some View {
+        if isPresented.wrappedValue {
+            HStack(spacing: 0) {
+                self
+                content()
+            }
+        } else {
+            self
+        }
+    }
+
+    /// Width preferences are consumed by native SwiftUI. Adwaita currently
+    /// lets the inspector content's frame constraints drive its pane width.
+    func inspectorColumnWidth(min: CGFloat, ideal: CGFloat, max: CGFloat) -> some View {
+        _ = min
+        _ = ideal
+        _ = max
+        return self
+    }
+
     func font(_ font: Font?) -> some View {
         environment(\.font, font)
     }
@@ -94,6 +120,10 @@ public extension View {
         return foregroundStyle(primary)
     }
     func foregroundColor(_ color: Color) -> some View { _Style(content: AnyView(self), fg: color, bg: nil) }
+    func foregroundColor(_ color: Color?) -> some View {
+        guard let color else { return AnyView(self) }
+        return AnyView(_Style(content: AnyView(self), fg: color, bg: nil))
+    }
     func fontWeight(_ weight: Font.Weight?) -> some View {
         switch weight {
         case .bold, .heavy, .black, .semibold, .medium:
@@ -262,6 +292,14 @@ public extension View {
     }
     func accessibilityHint(_ hint: Text, isEnabled: Bool) -> some View {
         accessibilityHint(hint.content, isEnabled: isEnabled)
+    }
+    func accessibilityAction(named name: Text, _ action: @escaping () -> Void) -> some View {
+        _ = name
+        _ = action
+        return self
+    }
+    func accessibilityAction(named name: String, _ action: @escaping () -> Void) -> some View {
+        accessibilityAction(named: Text(name), action)
     }
     func accessibilityHidden(_ hidden: Bool) -> some View {
         _ = hidden
@@ -513,6 +551,16 @@ public extension View {
     func scrollContentBackground(_ visibility: Visibility) -> some View {
         environment(\.scrollContentBackgroundVisibility, visibility)
     }
+    func contentMargins(_ edges: Edge.Set, _ length: CGFloat, for placement: ContentMarginPlacement) -> some View {
+        _ = edges
+        _ = length
+        _ = placement
+        return self
+    }
+    func redacted(reason: RedactionReasons) -> some View {
+        _ = reason
+        return self
+    }
     func scrollIndicators(_ visibility: ScrollIndicatorVisibility, axes: Axis.Set = [.vertical, .horizontal]) -> some View {
         _ = visibility
         _ = axes
@@ -617,6 +665,15 @@ public extension View {
         }
         return environment(\.toolbarBackgroundStyle, next)
     }
+
+    /// Compatibility surface for SwiftUI's shared toolbar background API.
+    /// The terminal/adwaita renderers have one toolbar background, so the
+    /// visibility value is intentionally accepted without changing layout.
+    func sharedBackgroundVisibility(_ visibility: Visibility) -> some View {
+        _ = visibility
+        return self
+    }
+
     func toolbarColorScheme(_ scheme: ColorScheme?, for bars: ToolbarPlacement...) -> some View {
         _ = bars // stored for compile parity; toolbar-region targeting requires ToolbarItemPlacement redesign
         var next = (_UIRuntime._currentEnvironment ?? EnvironmentValues()).toolbarBackgroundStyle
@@ -668,6 +725,24 @@ public extension View {
     func onKeyPress(_ key: KeyEquivalent, action: @escaping () -> KeyPress.Result) -> some View {
         _OnKeyPressBinder(content: AnyView(self), key: key, action: { action() == .handled }, actionScopePath: _UIRuntime._currentPath ?? [])
     }
+    func onKeyPress(
+        _ key: KeyEquivalent,
+        phases: KeyPress.Phases = .down,
+        action: @escaping (KeyPress) -> KeyPress.Result
+    ) -> some View {
+        _ = phases
+        return onKeyPress(key) {
+            action(KeyPress(key: key, phase: .down))
+        }
+    }
+    func onKeyPress(
+        phases: KeyPress.Phases = .down,
+        action: @escaping (KeyPress) -> KeyPress.Result
+    ) -> some View {
+        _ = phases
+        _ = action
+        return self
+    }
     func help(_ text: String) -> some View {
         _HelpModifier(content: AnyView(self), text: text)
     }
@@ -701,11 +776,13 @@ public extension View {
     func confirmationDialog<Actions: View, Message: View>(_ title: String, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic, @ViewBuilder actions: () -> Actions, @ViewBuilder message: () -> Message) -> some View {
         _ConfirmationDialog(content: AnyView(self), title: title, isPresented: isPresented, titleVisibility: titleVisibility, actions: AnyView(actions()), message: AnyView(message()))
     }
-    func confirmationDialog<Data, Actions: View>(_ title: String, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic, presenting data: Data, @ViewBuilder actions: (Data) -> Actions) -> some View {
-        _ConfirmationDialog(content: AnyView(self), title: title, isPresented: isPresented, titleVisibility: titleVisibility, actions: AnyView(actions(data)), message: nil)
+    func confirmationDialog<Data, Actions: View>(_ title: String, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic, presenting data: Data?, @ViewBuilder actions: (Data) -> Actions) -> some View {
+        guard let data else { return AnyView(self) }
+        return AnyView(_ConfirmationDialog(content: AnyView(self), title: title, isPresented: isPresented, titleVisibility: titleVisibility, actions: AnyView(actions(data)), message: nil))
     }
-    func confirmationDialog<Data, Actions: View, Message: View>(_ title: String, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic, presenting data: Data, @ViewBuilder actions: (Data) -> Actions, @ViewBuilder message: (Data) -> Message) -> some View {
-        _ConfirmationDialog(content: AnyView(self), title: title, isPresented: isPresented, titleVisibility: titleVisibility, actions: AnyView(actions(data)), message: AnyView(message(data)))
+    func confirmationDialog<Data, Actions: View, Message: View>(_ title: String, isPresented: Binding<Bool>, titleVisibility: Visibility = .automatic, presenting data: Data?, @ViewBuilder actions: (Data) -> Actions, @ViewBuilder message: (Data) -> Message) -> some View {
+        guard let data else { return AnyView(self) }
+        return AnyView(_ConfirmationDialog(content: AnyView(self), title: title, isPresented: isPresented, titleVisibility: titleVisibility, actions: AnyView(actions(data)), message: AnyView(message(data))))
     }
     func navigationDestination<Value: Hashable, Destination: View>(for value: Value.Type, @ViewBuilder destination: @escaping (Value) -> Destination) -> some View {
         _NavigationDestinationResolver(content: AnyView(self), valueType: value, destination: { AnyView(destination($0)) })
@@ -2455,11 +2532,33 @@ public enum ImageScale: Hashable, Sendable {
     case large
 }
 
-public enum KeyPress {
-    public enum Phases {
-        public enum ArrayLiteralElement {}
-        public enum Element {}
-        public enum RawValue {}
+public struct KeyPress: Hashable, Sendable {
+    public enum Phase: Hashable, Sendable {
+        case down
+        case `repeat`
+        case up
+    }
+
+    public struct Phases: OptionSet, Hashable, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let down = Phases(rawValue: 1 << 0)
+        public static let `repeat` = Phases(rawValue: 1 << 1)
+        public static let up = Phases(rawValue: 1 << 2)
+    }
+
+    public let key: KeyEquivalent
+    public let phase: Phase
+    public let modifiers: EventModifiers
+
+    public init(
+        key: KeyEquivalent,
+        phase: Phase = .down,
+        modifiers: EventModifiers = []
+    ) {
+        self.key = key
+        self.phase = phase
+        self.modifiers = modifiers
     }
 
     public enum Result {

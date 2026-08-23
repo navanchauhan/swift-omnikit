@@ -308,7 +308,9 @@ public struct AnyPublisher<Output, Failure: Error>: _OmniReceivePublisher {
 public struct Empty<Output, Failure: Error>: _OmniReceivePublisher {
     public var _omniPublisherIdentity: String { "empty:\(Output.self)" }
 
-    public init() {}
+    public init(completeImmediately: Bool = true) {
+        _ = completeImmediately
+    }
 
     public func _omniSubscribe(_ handler: @escaping @Sendable (Output) -> Void) -> AnyObject {
         _ = handler
@@ -567,6 +569,34 @@ public enum Publishers {
             })
         }
     }
+
+    public struct Merge<A: _OmniReceivePublisher, B: _OmniReceivePublisher>: _OmniReceivePublisher
+        where A.Output == B.Output
+    {
+        public typealias Output = A.Output
+
+        private let first: A
+        private let second: B
+
+        public var _omniPublisherIdentity: String {
+            "merge:\(first._omniPublisherIdentity),\(second._omniPublisherIdentity)"
+        }
+
+        public init(_ first: A, _ second: B) {
+            self.first = first
+            self.second = second
+        }
+
+        public func _omniSubscribe(_ handler: @escaping @Sendable (Output) -> Void) -> AnyObject {
+            let tokenList = _OmniTokenList([
+                first._omniSubscribe(handler),
+                second._omniSubscribe(handler)
+            ])
+            return _AnyCancellableBox(AnyCancellable {
+                tokenList.cancel()
+            })
+        }
+    }
 }
 
 public extension _OmniReceivePublisher {
@@ -597,6 +627,18 @@ public extension _OmniReceivePublisher {
 
     func map<T>(_ keyPath: KeyPath<Output, T>) -> AnyPublisher<T, Never> {
         map { $0[keyPath: keyPath] }
+    }
+
+    /// Linux compatibility equivalent of Combine's `compactMap` operator.
+    func compactMap<T>(_ transform: @escaping (Output) -> T?) -> AnyPublisher<T, Never> {
+        let transformBox = _OmniTransformBox(transform)
+        return AnyPublisher<T, Never>(identity: "compactMap:\(_omniPublisherIdentity)") { handler in
+            _omniSubscribe { value in
+                if let transformed = transformBox.call(value) {
+                    handler(transformed)
+                }
+            }
+        }
     }
 
     func filter(_ isIncluded: @escaping (Output) -> Bool) -> AnyPublisher<Output, Never> {

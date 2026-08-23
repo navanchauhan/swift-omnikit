@@ -377,6 +377,7 @@ open class _OmniNSWindow: NSObject, @unchecked Sendable {
     public static let didBecomeKeyNotification = Notification.Name("NSWindowDidBecomeKeyNotification")
     public static let didBecomeMainNotification = Notification.Name("NSWindowDidBecomeMainNotification")
     public static let didResizeNotification = Notification.Name("NSWindowDidResizeNotification")
+    public static let didMoveNotification = Notification.Name("NSWindowDidMoveNotification")
     public static let didEnterFullScreenNotification = Notification.Name("NSWindowDidEnterFullScreenNotification")
     public static let didExitFullScreenNotification = Notification.Name("NSWindowDidExitFullScreenNotification")
     public static let willCloseNotification = Notification.Name("NSWindowWillCloseNotification")
@@ -404,7 +405,17 @@ open class _OmniNSWindow: NSObject, @unchecked Sendable {
     public weak var delegate: NSWindowDelegate?
     public var toolbar: NSToolbar?
     public weak var sheetParent: NSWindow?
+    public var attachedSheet: NSWindow? {
+        get { sheetParent }
+        set { sheetParent = newValue }
+    }
     public var title: String = ""
+    public enum TitleVisibility: Sendable {
+        case automatic
+        case visible
+        case hidden
+    }
+    public var titleVisibility: TitleVisibility = .visible
     public var titlebarAppearsTransparent: Bool = false
     public var acceptsMouseMovedEvents: Bool = false
     public var isOpaque: Bool = true
@@ -418,6 +429,11 @@ open class _OmniNSWindow: NSObject, @unchecked Sendable {
     public private(set) var titlebarAccessoryViewControllers: [NSTitlebarAccessoryViewController] = []
     public var isReleasedWhenClosed: Bool = true
     public var tabbingMode: TabbingMode = .automatic
+    public var tabbedWindows: [NSWindow]? {
+        guard let window = self as? NSWindow else { return nil }
+        return [window]
+    }
+    public var tabGroup: NSWindowTabGroup? = NSWindowTabGroup()
     public var collectionBehavior: CollectionBehavior = []
     public var animationBehavior: AnimationBehavior = .default
     public var contentMinSize: NSSize = .zero
@@ -526,6 +542,10 @@ open class _OmniNSWindow: NSObject, @unchecked Sendable {
         if sheetWindow.sheetParent === self {
             sheetWindow.sheetParent = nil
         }
+    }
+    open func toggleTabBar(_ sender: Any?) {
+        _ = sender
+        tabGroup?.isTabBarVisible.toggle()
     }
     open func toggleFullScreen(_ sender: Any?) {
         _ = sender
@@ -703,6 +723,10 @@ private final class _OmniWindowSendEventInterceptorRegistry: @unchecked Sendable
 
 open class _OmniNSWindowTab: NSObject {
     public var title: String = ""
+}
+
+open class NSWindowTabGroup: NSObject, @unchecked Sendable {
+    public var isTabBarVisible: Bool = false
 }
 
 open class CALayer: NSObject {

@@ -381,6 +381,7 @@ public enum ContainerBackgroundPlacement {
 
 
 public enum ContentMarginPlacement {
+    case scrollContent
 }
 
 

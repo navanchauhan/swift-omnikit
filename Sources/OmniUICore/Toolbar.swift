@@ -13,6 +13,7 @@ public enum ToolbarItemPlacement: Hashable, Sendable {
 }
 
 public enum ToolbarPlacement: Hashable, Sendable {
+    case title
     case sidebarToggle
     case automatic
     case bottomBar

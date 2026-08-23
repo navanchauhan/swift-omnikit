@@ -18,6 +18,10 @@ public struct Animation: Hashable, Sendable {
     public static let `default` = Animation("default")
 
     public static func spring() -> Animation { Animation("spring") }
+    public static func snappy(duration: Double? = nil, extraBounce: Double = 0) -> Animation {
+        Animation("snappy(\(duration ?? 0.5),bounce:\(extraBounce))")
+    }
+
     public static func easeInOut(duration: Double = 0.35) -> Animation { Animation("easeInOut(\(duration))") }
     public static func easeIn(duration: Double = 0.35) -> Animation { Animation("easeIn(\(duration))") }
     public static func easeOut(duration: Double = 0.35) -> Animation { Animation("easeOut(\(duration))") }
@@ -49,7 +53,7 @@ public struct Animation: Hashable, Sendable {
         if lower.hasPrefix("easein") { return .easeIn }
         if lower.hasPrefix("easeout") { return .easeOut }
         if lower.hasPrefix("linear") { return .linear }
-        if lower.hasPrefix("spring") { return .spring }
+        if lower.hasPrefix("spring") || lower.hasPrefix("snappy") { return .spring }
         return .easeInOut
     }
 }

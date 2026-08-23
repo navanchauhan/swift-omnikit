@@ -155,6 +155,11 @@ public struct Text: View, _PrimitiveView {
         applyingForeground(color)
     }
 
+    public func foregroundColor(_ color: Color?) -> Text {
+        guard let color else { return self }
+        return applyingForeground(color)
+    }
+
     public func foregroundStyle(_ color: Color) -> Text {
         applyingForeground(color)
     }

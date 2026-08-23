@@ -2,6 +2,10 @@ import Foundation
 
 public protocol ShapeStyle: Sendable {}
 
+public extension ShapeStyle where Self == Color {
+    static var orange: Color { .orange }
+}
+
 public struct Color: Hashable, Sendable, ShapeStyle {
     public enum RGBColorSpace: Hashable, Sendable {
         case sRGB
@@ -71,6 +75,11 @@ public struct Color: Hashable, Sendable, ShapeStyle {
     public static let pink = Color("pink")
     public static let brown = Color("brown")
 }
+
+/// SwiftUI's hierarchical styles are represented by named colors by the
+/// terminal/adwaita renderers. Keeping this alias lets APIs that return a
+/// `HierarchicalShapeStyle` preserve their native call-site signatures.
+public typealias HierarchicalShapeStyle = Color
 
 public struct AnyShapeStyle: ShapeStyle {
     public let storage: any ShapeStyle
@@ -182,6 +191,10 @@ public struct Font: Hashable, Sendable {
 
     public func italic() -> Font {
         Font(name: "\(name).italic")
+    }
+
+    public func monospacedDigit() -> Font {
+        Font(name: "\(name).monospacedDigit")
     }
 
     public func monospaced() -> Font {
@@ -550,6 +563,27 @@ public struct AccessibilityTraits: OptionSet, Sendable {
 
     public static let isButton = AccessibilityTraits(rawValue: 1 << 0)
     public static let isHeader = AccessibilityTraits(rawValue: 1 << 1)
+    public static let isModal = AccessibilityTraits(rawValue: 1 << 2)
+    public static let isSelected = AccessibilityTraits(rawValue: 1 << 3)
+}
+
+public struct RedactionReasons: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    public static let placeholder = RedactionReasons(rawValue: 1 << 0)
+}
+
+public enum AccessibilityNotification {
+    public struct Announcement: Sendable {
+        public let message: String
+
+        public init(_ message: String) {
+            self.message = message
+        }
+
+        public func post() {}
+    }
 }
 
 public struct AnyTransition: Hashable, Sendable {
@@ -596,6 +630,10 @@ public struct Animation: Hashable, Sendable {
     public static let linear = Animation("linear")
 
     public static func spring() -> Animation { Animation("spring") }
+    public static func snappy(duration: Double? = nil, extraBounce: Double = 0) -> Animation {
+        Animation("snappy(\(duration ?? 0.5),bounce:\(extraBounce))")
+    }
+
     public static func spring(
         response: Double,
         dampingFraction: Double,
@@ -631,7 +669,7 @@ public struct Animation: Hashable, Sendable {
         if lower.hasPrefix("easein") { return .easeIn }
         if lower.hasPrefix("easeout") { return .easeOut }
         if lower.hasPrefix("linear") { return .linear }
-        if lower.hasPrefix("spring") { return .spring }
+        if lower.hasPrefix("spring") || lower.hasPrefix("snappy") { return .spring }
         return .easeInOut
     }
 }

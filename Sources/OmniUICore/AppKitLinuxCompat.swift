@@ -8,6 +8,19 @@ public typealias NSRect = CGRect
 public typealias NSPoint = CGPoint
 public typealias NSSize = CGSize
 
+/// AppKit text-direction values used by attributed paragraph styles.
+public enum NSWritingDirection: Int, Sendable {
+    case leftToRight = 0
+    case rightToLeft = 1
+    case natural = -1
+}
+
+/// The format bit used when embedding a base writing direction in attributes.
+public enum NSWritingDirectionFormatType: Int, Sendable {
+    case embedding = 0
+    case override = 2
+}
+
 public struct Selector: Hashable, Sendable, ExpressibleByStringLiteral {
     public var name: String
 
@@ -278,6 +291,7 @@ public final class NSApplication: NSObject, @unchecked Sendable {
     public var windows: [NSWindow] = []
     public weak var delegate: NSApplicationDelegate?
     public weak var keyWindow: NSWindow?
+    public var currentEvent: NSEvent?
     public var mainWindow: NSWindow? { keyWindow ?? windows.last }
     public var applicationIconImage: NSImage?
     public private(set) var activationPolicy: ActivationPolicy = .regular
@@ -359,6 +373,7 @@ public final class NSApplication: NSObject, @unchecked Sendable {
 
     @MainActor
     public func sendEvent(_ event: NSEvent) {
+        currentEvent = event
         if let keyWindow {
             keyWindow.sendEvent(event)
         } else {
@@ -559,6 +574,16 @@ public final class NSWorkspace: NSObject, @unchecked Sendable {
             ["gio", "open", target],
             ["xdg-open", target],
         ])
+    }
+
+    public func open(
+        _ url: URL,
+        configuration: OpenConfiguration,
+        completionHandler: @escaping (NSRunningApplication?, Error?) -> Void
+    ) {
+        let opened = open(url)
+        completionHandler(opened ? NSRunningApplication(processIdentifier: getpid()) : nil, opened ? nil : CocoaError(.fileNoSuchFile))
+        _ = configuration
     }
 
     @discardableResult
@@ -2082,6 +2107,9 @@ open class NSTextView: NSView {
     }
     public var textContainerOrigin: NSPoint { .zero }
     public var typingAttributes: [NSAttributedString.Key: Any] = [:]
+    public var baseWritingDirection: NSWritingDirection = .natural
+
+    public func breakUndoCoalescing() {}
 
     open var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [] }
 
@@ -2290,6 +2318,8 @@ open class NSTextStorage: NSMutableAttributedString {
 public class UndoManager: NSObject {
     public var groupsByEvent: Bool = true
     public var levelsOfUndo: Int = 0
+    public var isUndoing: Bool { false }
+    public var isRedoing: Bool { false }
     public func removeAllActions() {}
 }
 
@@ -2365,7 +2395,9 @@ open class NSParagraphStyle: NSObject, NSCopying, NSMutableCopying {
     }
 }
 
-open class NSMutableParagraphStyle: NSParagraphStyle {}
+open class NSMutableParagraphStyle: NSParagraphStyle {
+    public var baseWritingDirection: NSWritingDirection = .natural
+}
 
 public final class NSTextTab: NSObject {
     public var textAlignment: NSTextAlignment
@@ -2531,6 +2563,12 @@ open class NSTextField: NSControl {
     }
 
     open func currentEditor() -> NSTextView? { editor }
+
+    public func selectText(_ sender: Any?) {
+        _ = sender
+        let length = (stringValue as NSString).length
+        currentEditor()?.setSelectedRange(NSRange(location: 0, length: length))
+    }
 }
 
 public final class NSFontManager: NSObject, @unchecked Sendable {
@@ -2912,6 +2950,7 @@ public final class NSAlert: NSObject, @unchecked Sendable {
     public var informativeText: String = ""
     public var alertStyle: Style = .warning
     public var icon: NSImage?
+    public var accessoryView: NSView?
     public var showsSuppressionButton: Bool = false
     public private(set) var buttons: [NSButton] = []
     public let suppressionButton: NSButton = NSButton()
@@ -3987,8 +4026,10 @@ public extension Color {
 
 public final class NSScreen: NSObject, @unchecked Sendable {
     public static let main: NSScreen? = NSScreen()
+    public static var screens: [NSScreen] { [NSScreen()] }
     public var backingScaleFactor: CGFloat = 1
     public var frame: NSRect = NSRect(x: 0, y: 0, width: 1200, height: 800)
+    public var visibleFrame: NSRect { frame }
 }
 
 public final class NSBitmapImageRep: NSObject, @unchecked Sendable {
@@ -4122,6 +4163,7 @@ public extension NSAttributedString.Key {
     static let link = NSAttributedString.Key("NSLink")
     static let underlineStyle = NSAttributedString.Key("NSUnderline")
     static let strikethroughStyle = NSAttributedString.Key("NSStrikethrough")
+    static let writingDirection = NSAttributedString.Key("NSWritingDirection")
 }
 
 public struct NSStringDrawingOptions: OptionSet, Sendable {

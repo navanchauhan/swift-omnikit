@@ -17,7 +17,15 @@ public final class RelativeDateTimeFormatter {
         case short
     }
 
+    public enum DateTimeStyle: Sendable {
+        case numeric
+        case named
+    }
+
     public var unitsStyle: UnitsStyle = .full
+    public var dateTimeStyle: DateTimeStyle = .numeric
+    public var calendar: Calendar = .current
+    public var locale: Locale = .current
 
     public init() {}
 
@@ -45,6 +53,25 @@ public final class RelativeDateTimeFormatter {
             return future ? "in \(count) \(label)" : "\(count) \(label) ago"
         }
     }
+
+    public func localizedString(from dateComponents: DateComponents) -> String {
+        if dateTimeStyle == .named, let day = dateComponents.day {
+            switch day {
+            case -1: return "yesterday"
+            case 0: return "today"
+            case 1: return "tomorrow"
+            default: break
+            }
+        }
+        guard let date = calendar.date(byAdding: dateComponents, to: Date()) else {
+            return ""
+        }
+        return localizedString(for: date, relativeTo: Date())
+    }
+}
+
+public extension Notification.Name {
+    static let NSSystemClockDidChange = Notification.Name("NSSystemClockDidChangeNotification")
 }
 
 public extension FileManager {

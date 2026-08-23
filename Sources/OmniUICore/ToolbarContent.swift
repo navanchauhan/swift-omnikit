@@ -27,6 +27,16 @@ public extension ToolbarContent where Self: View {
     }
 }
 
+public extension ToolbarContent {
+    /// Compatibility surface for SwiftUI's toolbar shared-background API.
+    /// The terminal/adwaita renderers do not currently split toolbar content
+    /// into separate background regions, so the content itself is unchanged.
+    func sharedBackgroundVisibility(_ visibility: Visibility) -> some ToolbarContent {
+        _ = visibility
+        return self
+    }
+}
+
 public struct AnyToolbarContent: View, ToolbarContent, _PrimitiveView {
     public typealias Body = Never
 

@@ -6,6 +6,11 @@
 
 import Foundation
 
+public enum LayoutDirection: Hashable, Sendable {
+    case leftToRight
+    case rightToLeft
+}
+
 public protocol EnvironmentKey {
     associatedtype Value
     static var defaultValue: Value { get }
@@ -341,6 +346,14 @@ private enum _TextSelectionEnabledKey: EnvironmentKey {
     static let defaultValue: Bool = false
 }
 
+private enum _AccessibilityReduceMotionKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+private enum _AccessibilityReduceTransparencyKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
 private enum _NavigationTitleDisplayModeKey: EnvironmentKey {
     static let defaultValue: _NavigationTitleDisplayModeKind = .automatic
 }
@@ -466,7 +479,31 @@ private enum _NavigationTitleKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
 
+private enum _LayoutDirectionKey: EnvironmentKey {
+    static let defaultValue: LayoutDirection = .leftToRight
+}
+
 public extension EnvironmentValues {
+    var layoutDirection: LayoutDirection {
+        get { self[_LayoutDirectionKey.self] }
+        set { self[_LayoutDirectionKey.self] = newValue }
+    }
+
+    /// Whether the user has requested reduced motion.
+    ///
+    /// The terminal/adwaita renderers do not currently expose a platform
+    /// accessibility preference, so this defaults to `false` and remains an
+    /// ordinary environment value for callers that provide one explicitly.
+    var accessibilityReduceMotion: Bool {
+        get { self[_AccessibilityReduceMotionKey.self] }
+        set { self[_AccessibilityReduceMotionKey.self] = newValue }
+    }
+
+    var accessibilityReduceTransparency: Bool {
+        get { self[_AccessibilityReduceTransparencyKey.self] }
+        set { self[_AccessibilityReduceTransparencyKey.self] = newValue }
+    }
+
     var colorScheme: ColorScheme {
         get { self[_ColorSchemeKey.self] }
         set { self[_ColorSchemeKey.self] = newValue }

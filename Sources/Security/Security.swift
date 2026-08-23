@@ -12,6 +12,28 @@ public let errSecUserCanceled: OSStatus = -128
 public let errSecAuthFailed: OSStatus = -25293
 public let errSecUnimplemented: OSStatus = -4
 
+public struct SecRandom: Sendable {
+    public init() {}
+}
+
+public let kSecRandomDefault = SecRandom()
+
+@discardableResult
+public func SecRandomCopyBytes(
+    _ random: SecRandom,
+    _ count: Int,
+    _ bytes: UnsafeMutableRawPointer
+) -> OSStatus {
+    _ = random
+    guard count >= 0 else { return errSecUnimplemented }
+    var generator = SystemRandomNumberGenerator()
+    let buffer = bytes.bindMemory(to: UInt8.self, capacity: count)
+    for index in 0..<count {
+        buffer[index] = UInt8.random(in: .min ... .max, using: &generator)
+    }
+    return errSecSuccess
+}
+
 public let kSecClass: CFString = "class"
 public let kSecClassGenericPassword: CFString = "genp"
 public let kSecAttrService: CFString = "svce"

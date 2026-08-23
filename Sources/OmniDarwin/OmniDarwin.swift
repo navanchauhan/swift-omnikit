@@ -13,6 +13,7 @@ public typealias pollfd = Glibc.pollfd
 public typealias nfds_t = Glibc.nfds_t
 public typealias ssize_t = Int
 public typealias size_t = Int
+public typealias off_t = Glibc.off_t
 public typealias u_int = UInt32
 public typealias sa_family_t = Glibc.sa_family_t
 public typealias in_port_t = Glibc.in_port_t
@@ -23,6 +24,7 @@ public typealias sockaddr_un = Glibc.sockaddr_un
 public typealias socklen_t = Glibc.socklen_t
 public typealias fd_set = Glibc.fd_set
 public typealias timeval = Glibc.timeval
+public typealias stat = Glibc.stat
 public typealias natural_t = UInt32
 public typealias integer_t = Int32
 public typealias mach_msg_type_number_t = UInt32
@@ -34,6 +36,14 @@ public typealias vm_size_t = UInt
 public typealias task_flavor_t = Int32
 public typealias mach_task_basic_info = mach_task_basic_info_data_t
 public typealias task_vm_info_data_t = _OmniTaskVMInfo
+
+public extension Glibc.stat {
+    /// Darwin spelling for Linux's nanosecond-resolution modification time.
+    var st_mtimespec: Glibc.timespec { st_mtim }
+
+    /// Darwin spelling for Linux's nanosecond-resolution status-change time.
+    var st_ctimespec: Glibc.timespec { st_ctim }
+}
 
 public extension sockaddr_in {
     var sin_len: UInt8 {
@@ -54,6 +64,7 @@ public let SOL_LOCAL: Int32 = 0
 public let LOCAL_PEERPID: Int32 = 0
 public let POSIX_SPAWN_CLOEXEC_DEFAULT: Int32 = 0
 public let MAXPATHLEN: Int32 = 1024
+public let NSEC_PER_SEC: UInt64 = 1_000_000_000
 public let PROC_PIDVNODEPATHINFO: Int32 = 0
 public let KERN_SUCCESS: kern_return_t = 0
 public let CTL_KERN: Int32 = 1
@@ -160,6 +171,23 @@ public func read(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) 
 
 public func write(_ fd: Int32, _ buffer: UnsafeRawPointer?, _ count: Int) -> Int {
     Glibc.write(fd, buffer, count)
+}
+
+public func pread(
+    _ fd: Int32,
+    _ buffer: UnsafeMutableRawPointer?,
+    _ count: Int,
+    _ offset: off_t
+) -> Int {
+    Glibc.pread(fd, buffer, count, offset)
+}
+
+public func lseek(_ fd: Int32, _ offset: off_t, _ whence: Int32) -> off_t {
+    Glibc.lseek(fd, offset, whence)
+}
+
+public func access(_ path: String, _ mode: Int32) -> Int32 {
+    path.withCString { Glibc.access($0, mode) }
 }
 
 public func open(_ path: UnsafePointer<CChar>, _ oflag: Int32) -> Int32 {
