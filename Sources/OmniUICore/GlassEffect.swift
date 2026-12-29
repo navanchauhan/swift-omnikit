@@ -7,6 +7,8 @@ public struct GlassEffect: Hashable, Sendable {
     public init(_ rawValue: String) { self.rawValue = rawValue }
 
     public static let regular = GlassEffect("regular")
+    public static let clear = GlassEffect("clear")
+    public static let identity = GlassEffect("identity")
 
     public func interactive() -> GlassEffect {
         GlassEffect(rawValue + ".interactive")

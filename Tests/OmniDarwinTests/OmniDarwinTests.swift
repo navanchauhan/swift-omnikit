@@ -21,18 +21,18 @@ func unqualifiedPOSIXCloseRemainsAvailableAlongsideOmniDarwinClose() {
 }
 
 @Test
-func darwinSocketAcceptsUnqualifiedLinuxPOSIXConstants() {
-    let sock = OmniDarwin.socket(AF_INET, SOCK_STREAM, 0)
+func darwinSocketAcceptsLinuxPOSIXConstants() {
+    let sock = OmniDarwin.socket(Glibc.AF_INET, Glibc.SOCK_STREAM, 0)
     #expect(sock >= 0)
     if sock >= 0 {
-        #expect(OmniDarwin.fcntl(sock, F_SETFL, O_NONBLOCK) >= 0)
+        #expect(Glibc.fcntl(sock, Glibc.F_SETFL, Glibc.O_NONBLOCK) >= 0)
         #expect(OmniDarwin.close(sock) == 0)
     }
 
     #expect(inet_addr("127.0.0.1") != in_addr_t.max)
     #expect(EINPROGRESS > 0)
-    #expect(SOL_SOCKET > 0)
-    #expect(SO_ERROR > 0)
+    #expect(OmniDarwin.SOL_SOCKET > 0)
+    #expect(Glibc.SO_ERROR > 0)
 }
 
 @Test
@@ -177,4 +177,31 @@ func fileSystemObjectSourceReportsLinuxDirectoryMutations() throws {
     let childURL = directoryURL.appendingPathComponent("created.md")
     try "created".write(to: childURL, atomically: true, encoding: .utf8)
     #expect(semaphore.wait(timeout: .now() + 2) == .success)
+}
+
+@Test
+func localPeerPIDUsesUnixSocketCredentials() throws {
+    var pair: [Int32] = [-1, -1]
+    try #require(Glibc.socketpair(Glibc.AF_UNIX, Int32(Glibc.SOCK_STREAM.rawValue), 0, &pair) == 0)
+    defer { for fd in pair { _ = Glibc.close(fd) } }
+    var peer: Int32 = -1
+    var length: socklen_t = 0
+    #expect(OmniDarwin.getsockopt(pair[0], SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == -1)
+    #expect(peer == -1)
+    length = socklen_t(MemoryLayout<Int32>.size)
+    #expect(OmniDarwin.getsockopt(pair[0], SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == 0)
+    #expect(peer == Glibc.getpid())
+    #expect(OmniDarwin.getsockopt(-1, SOL_LOCAL, LOCAL_PEERPID, &peer, &length) == -1)
+}
+
+@Test
+func processInfoReportsParentAndRejectsIncompleteRequests() {
+    var mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, Glibc.getpid()]
+    var info = kinfo_proc()
+    var length = MemoryLayout<kinfo_proc>.size
+    #expect(OmniDarwin.sysctl(&mib, 3, &info, &length, nil, 0) == -1)
+    #expect(OmniDarwin.sysctl(&mib, 4, &info, &length, nil, 0) == 0)
+    #expect(info.kp_eproc.e_ppid == Glibc.getppid())
+    mib[3] = -1
+    #expect(OmniDarwin.sysctl(&mib, 4, &info, &length, nil, 0) == -1)
 }

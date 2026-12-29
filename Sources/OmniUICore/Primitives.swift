@@ -2344,7 +2344,7 @@ public struct Button<Label: View>: View, _PrimitiveView {
 
             switch env.buttonStyleKind {
             case .plain:
-                let plainLabel: _VNode = isFocused
+                let plainLabel: _VNode = isFocused && !runtime._buildingSemanticSnapshot
                     ? .stack(axis: .horizontal, spacing: 0, children: [.text("> "), labelNode])
                     : labelNode
                 return .tapTarget(id: id, count: 1, child: plainLabel)
@@ -2441,7 +2441,7 @@ public struct Toggle<Label: View>: View, _PrimitiveView {
                     child: .text(isOn.wrappedValue ? "[━━●]" : "[○━━]")
                 )
                 let body = _VNode.stack(axis: .horizontal, spacing: 1, children: [labelNode, stateNode])
-                if isFocused {
+                if isFocused && !runtime._buildingSemanticSnapshot {
                     return .tapTarget(id: id, count: 1, child: .stack(axis: .horizontal, spacing: 0, children: [.text("> "), body]))
                 }
                 return .tapTarget(id: id, count: 1, child: body)
@@ -2548,6 +2548,55 @@ public struct TextField: View, _PrimitiveView {
         }, path: actionScopePath)
         runtime._registerFocusable(path: controlPath, activate: id)
 
+        func isURLField() -> Bool {
+            keyboardType == .URL || contentType == .URL
+        }
+
+        func shouldUppercase(_ scalar: UnicodeScalar, in scalars: [UnicodeScalar], at cursor: Int) -> Bool {
+            guard !isURLField() else { return false }
+            guard let capitalization else { return false }
+            guard CharacterSet.lowercaseLetters.contains(scalar) || CharacterSet.uppercaseLetters.contains(scalar) else { return false }
+            switch capitalization {
+            case .never:
+                return false
+            case .characters:
+                return true
+            case .words:
+                guard cursor > 0 else { return true }
+                return CharacterSet.whitespacesAndNewlines.contains(scalars[cursor - 1])
+            case .sentences:
+                guard cursor > 0 else { return true }
+                let previous = scalars[cursor - 1]
+                if CharacterSet.whitespacesAndNewlines.contains(previous) {
+                    if cursor == 1 { return true }
+                    let prior = scalars[cursor - 2]
+                    return prior == UnicodeScalar(".") || prior == UnicodeScalar("!") || prior == UnicodeScalar("?")
+                }
+                return previous == UnicodeScalar(".") || previous == UnicodeScalar("!") || previous == UnicodeScalar("?")
+            }
+        }
+
+        func appendNormalizedScalar(_ rawScalar: UnicodeScalar, to scalars: inout [UnicodeScalar], cursor: inout Int) {
+            var scalar = rawScalar
+            let v = scalar.value
+            guard v >= 32 && v != 127 else { return }
+            if isURLField() {
+                if CharacterSet.whitespacesAndNewlines.contains(scalar) { return }
+                if let lower = UnicodeScalar(String(scalar).lowercased()) { scalar = lower }
+            }
+            if shouldUppercase(scalar, in: scalars, at: cursor), let upper = UnicodeScalar(String(scalar).uppercased()) {
+                scalar = upper
+            }
+            scalars.insert(scalar, at: cursor)
+            cursor += 1
+            if !autocorrectionDisabled, scalar == UnicodeScalar(" "), cursor >= 4 {
+                let window = String(String.UnicodeScalarView(Array(scalars[(cursor - 4)..<(cursor - 1)])))
+                if window == "teh" {
+                    scalars.replaceSubrange((cursor - 4)..<(cursor - 1), with: [UnicodeScalar("t"), UnicodeScalar("h"), UnicodeScalar("e")].compactMap { $0 })
+                }
+            }
+        }
+
         runtime._registerTextEditor(path: controlPath, _TextEditor(handle: { ev in
             var scalars = Array(text.wrappedValue.unicodeScalars)
             cursor = min(max(0, cursor), scalars.count)
@@ -2555,34 +2604,6 @@ public struct TextField: View, _PrimitiveView {
             func save() {
                 text.wrappedValue = String(String.UnicodeScalarView(scalars))
                 runtime._setTextCursor(path: controlPath, cursor)
-            }
-
-            func isURLField() -> Bool {
-                keyboardType == .URL || contentType == .URL
-            }
-
-            func shouldUppercase(_ scalar: UnicodeScalar) -> Bool {
-                guard !isURLField() else { return false }
-                guard let capitalization else { return false }
-                guard CharacterSet.lowercaseLetters.contains(scalar) || CharacterSet.uppercaseLetters.contains(scalar) else { return false }
-                switch capitalization {
-                case .never:
-                    return false
-                case .characters:
-                    return true
-                case .words:
-                    guard cursor > 0 else { return true }
-                    return CharacterSet.whitespacesAndNewlines.contains(scalars[cursor - 1])
-                case .sentences:
-                    guard cursor > 0 else { return true }
-                    let previous = scalars[cursor - 1]
-                    if CharacterSet.whitespacesAndNewlines.contains(previous) {
-                        if cursor == 1 { return true }
-                        let prior = scalars[cursor - 2]
-                        return prior == UnicodeScalar(".") || prior == UnicodeScalar("!") || prior == UnicodeScalar("?")
-                    }
-                    return previous == UnicodeScalar(".") || previous == UnicodeScalar("!") || previous == UnicodeScalar("?")
-                }
             }
 
             switch ev {
@@ -2612,26 +2633,23 @@ public struct TextField: View, _PrimitiveView {
                 scalars.remove(at: cursor)
                 save()
             case .char(let codepoint):
-                guard var scalar = UnicodeScalar(codepoint) else { return }
-                let v = scalar.value
-                guard v >= 32 && v != 127 else { return }
-                if isURLField() {
-                    if CharacterSet.whitespacesAndNewlines.contains(scalar) { return }
-                    if let lower = UnicodeScalar(String(scalar).lowercased()) { scalar = lower }
+                guard let scalar = UnicodeScalar(codepoint) else { return }
+                let previousCount = scalars.count
+                appendNormalizedScalar(scalar, to: &scalars, cursor: &cursor)
+                if scalars.count != previousCount {
+                    save()
                 }
-                if shouldUppercase(scalar), let upper = UnicodeScalar(String(scalar).uppercased()) {
-                    scalar = upper
-                }
-                scalars.insert(scalar, at: cursor)
-                cursor += 1
-                if !autocorrectionDisabled, scalar == UnicodeScalar(" "), cursor >= 4 {
-                    let window = String(String.UnicodeScalarView(Array(scalars[(cursor - 4)..<(cursor - 1)])))
-                    if window == "teh" {
-                        scalars.replaceSubrange((cursor - 4)..<(cursor - 1), with: [UnicodeScalar("t"), UnicodeScalar("h"), UnicodeScalar("e")].compactMap { $0 })
-                    }
-                }
-                save()
             }
+        }, replace: { next in
+            var scalars: [UnicodeScalar] = []
+            scalars.reserveCapacity(next.unicodeScalars.count)
+            var nextCursor = 0
+            for scalar in next.unicodeScalars {
+                appendNormalizedScalar(scalar, to: &scalars, cursor: &nextCursor)
+            }
+            cursor = nextCursor
+            text.wrappedValue = String(String.UnicodeScalarView(scalars))
+            runtime._setTextCursor(path: controlPath, nextCursor)
         }))
 
         return _applyControlPadding(
@@ -3658,6 +3676,16 @@ public struct TextEditor: View, _PrimitiveView {
                 cursor += 1
                 save()
             }
+        }, replace: { next in
+            var scalars: [UnicodeScalar] = []
+            scalars.reserveCapacity(next.unicodeScalars.count)
+            for scalar in next.unicodeScalars {
+                let value = scalar.value
+                guard value == 10 || value == 13 || (value >= 32 && value != 127) else { continue }
+                scalars.append(value == 13 ? UnicodeScalar(10)! : scalar)
+            }
+            text.wrappedValue = String(String.UnicodeScalarView(scalars))
+            runtime._setTextCursor(path: controlPath, scalars.count)
         }))
 
         // Sync binding → runtime

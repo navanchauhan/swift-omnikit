@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(CoreFoundation)
+#if canImport(CoreFoundation) && !os(Linux)
 import CoreFoundation
 #endif
 
@@ -72,11 +72,20 @@ public enum JSONValue: Sendable, Equatable, Codable {
         case let v as NSNumber:
             // JSONSerialization represents both numbers and booleans as NSNumber.
             // Distinguish CFBoolean to avoid mis-parsing 0/1 as bools.
+            #if canImport(CoreFoundation) && !os(Linux)
             if CFGetTypeID(v) == CFBooleanGetTypeID() {
                 self = .bool(v.boolValue)
             } else {
                 self = .number(v.doubleValue)
             }
+            #else
+            let objCType = String(cString: v.objCType)
+            if objCType == "c" || objCType == "B" {
+                self = .bool(v.boolValue)
+            } else {
+                self = .number(v.doubleValue)
+            }
+            #endif
         case let v as Bool:
             self = .bool(v)
         case let v as Int:

@@ -1,0 +1,30 @@
+diff --git a/Sources/RepoPrompt/Features/Diagnostics/AgentMode/AgentModePerfDiagnostics.swift b/Sources/RepoPrompt/Features/Diagnostics/AgentMode/AgentModePerfDiagnostics.swift
+index 48248a11..57ff7140 100644
+--- a/Sources/RepoPrompt/Features/Diagnostics/AgentMode/AgentModePerfDiagnostics.swift
++++ b/Sources/RepoPrompt/Features/Diagnostics/AgentMode/AgentModePerfDiagnostics.swift
+@@ -744,2 +744,3 @@ import Foundation
+     }
+ #endif
++import OSLog
+diff --git a/Sources/RepoPrompt/Features/Diagnostics/App/WorkspaceRestorePerfLog.swift b/Sources/RepoPrompt/Features/Diagnostics/App/WorkspaceRestorePerfLog.swift
+index ebafe2bd..fdcf886b 100644
+--- a/Sources/RepoPrompt/Features/Diagnostics/App/WorkspaceRestorePerfLog.swift
++++ b/Sources/RepoPrompt/Features/Diagnostics/App/WorkspaceRestorePerfLog.swift
+@@ -151,2 +151,3 @@ import Foundation
+     }
+ #endif
++import OSLog
+diff --git a/Sources/RepoPrompt/Features/Diagnostics/MCP/DebugProcessMemorySampler.swift b/Sources/RepoPrompt/Features/Diagnostics/MCP/DebugProcessMemorySampler.swift
+index f1b58647..554ccaa9 100644
+--- a/Sources/RepoPrompt/Features/Diagnostics/MCP/DebugProcessMemorySampler.swift
++++ b/Sources/RepoPrompt/Features/Diagnostics/MCP/DebugProcessMemorySampler.swift
+@@ -580,5 +580,9 @@
+         private static func captureCPUUsage() -> DebugProcessCPUUsage? {
+             var usage = rusage()
++#if os(Linux)
++            guard getrusage(Int32(RUSAGE_SELF.rawValue), &usage) == 0 else { return nil }
++#else
+             guard getrusage(RUSAGE_SELF, &usage) == 0 else { return nil }
++#endif
+             return DebugProcessCPUUsage(
+                 userMS: milliseconds(usage.ru_utime),

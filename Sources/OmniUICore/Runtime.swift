@@ -408,6 +408,7 @@ public final class _UIRuntime: @unchecked Sendable {
 
     // Base environment at the root render call.
     var _baseEnvironment: EnvironmentValues = EnvironmentValues()
+    var _buildingSemanticSnapshot = false
     public private(set) var lastPreferredColorScheme: ColorScheme?
     private var framePreferredColorScheme: ColorScheme?
     private var defaultShareURLAction: OpenURLAction = OpenURLAction()
@@ -469,7 +470,14 @@ public final class _UIRuntime: @unchecked Sendable {
     }
 
     func _endFocusCapture(_ id: Int) -> [Int]? {
-        focusCaptureResults.removeValue(forKey: id)
+        let path = focusCaptureResults.removeValue(forKey: id)
+        // The inner modifier has restored the enclosing task-local capture.
+        // Both .focused and .onSubmit must see the same first field.
+        if let path, let parent = Self._currentFocusCaptureID, parent != id,
+           focusCaptureResults[parent] == nil {
+            focusCaptureResults[parent] = path
+        }
+        return path
     }
 
     func _beginMenuCapture() -> Int {
@@ -527,15 +535,21 @@ public final class _UIRuntime: @unchecked Sendable {
         return hasher.finalize()
     }
 
+    public var _onDirty: (@Sendable () -> Void)?
+
     private func _markDirty(path: [Int]? = nil) {
+        let wasDirty = _pendingDirtyEverything || !_pendingDirtyPaths.isEmpty
         if let path {
             let key = _viewPathKey(path: path)
             if _pendingDirtyPathKeys.insert(key).inserted {
                 _pendingDirtyPaths.append(path)
             }
-            return
+        } else {
+            _pendingDirtyEverything = true
         }
-        _pendingDirtyEverything = true
+        if !wasDirty && !_isBuildingFrame {
+            _onDirty?()
+        }
     }
 
     /// Called by ObservableObject/StateObject/EnvironmentObject bindings to mark
@@ -1414,6 +1428,12 @@ public final class _UIRuntime: @unchecked Sendable {
         guard let path = _textEditorPath(forNativeActionID: id) else { return }
 
         if previous == next { return }
+
+        if let editor = textEditors[path], let replace = editor.replace {
+            replace(next)
+            _markDirty(path: path)
+            return
+        }
 
         let newScalars = Array(next.unicodeScalars)
         _handleKey(.end)
@@ -2388,6 +2408,9 @@ extension _UIRuntime {
 
     @MainActor
     public func semanticSnapshot<V: View>(_ root: V, size: _Size) -> SemanticSnapshot {
+        let previous = _buildingSemanticSnapshot
+        _buildingSemanticSnapshot = true
+        defer { _buildingSemanticSnapshot = previous }
         let runtime = self
         var node: _VNode?
         var pass = 0
@@ -2398,7 +2421,7 @@ extension _UIRuntime {
             var current = runtime._buildRootNode(root, size: size)
             current = runtime._applyOverlays(to: current)
             runtime._finalizePostBuildState()
-            if !runtime.pendingScrollRequests.isEmpty || runtime._containsScrollReaderTarget(current) {
+            if !runtime.pendingScrollRequests.isEmpty {
                 let firstLayout = _RenderLayout.layout(node: current, size: size)
                 if runtime._updateScrollTargets(firstLayout.scrollTargets) {
                     runtime._prepareRuntimeRegistriesForFrame()
@@ -2423,51 +2446,6 @@ extension _UIRuntime {
             activePicker: nil,
             activeTextField: nil
         )
-    }
-
-    private func _containsScrollReaderTarget(_ node: _VNode) -> Bool {
-        switch node {
-        case .identified(_, let readerScopePath, let child):
-            return readerScopePath != nil || _containsScrollReaderTarget(child)
-        case .group(let children), .stack(_, _, let children), .zstack(_, let children):
-            return children.contains(where: _containsScrollReaderTarget)
-        case .style(_, _, let child),
-             .textStyled(_, let child),
-             .contentShapeRect(_, let child),
-             .clip(_, let child),
-             .shadow(let child, _, _, _, _),
-             .elevated(_, let child),
-             .modalOverlay(_, _, _, let child),
-             .frame(_, _, _, _, _, _, let child),
-             .edgePadding(_, _, _, _, let child),
-             .offset(_, _, let child),
-             .opacity(_, let child),
-             .tapTarget(_, _, let child),
-             .hover(_, let child),
-             .scrollView(_, _, _, _, _, let child),
-             .onDelete(_, _, let child),
-             .tagged(_, let child),
-             .gestureTarget(_, _, let child),
-             .dragSource(_, _, let child),
-             .fixedSize(_, _, let child),
-             .layoutPriority(_, let child),
-             .aspectRatio(_, _, let child),
-             .alignmentGuide(_, _, let child),
-             .preferenceNode(_, let child):
-            return _containsScrollReaderTarget(child)
-        case .button(_, _, let label), .toggle(_, _, _, let label):
-            return _containsScrollReaderTarget(label)
-        case .viewThatFits(_, let children):
-            return children.contains(where: _containsScrollReaderTarget)
-        case .background(let child, let background):
-            return _containsScrollReaderTarget(child) || _containsScrollReaderTarget(background)
-        case .overlay(let child, let overlay):
-            return _containsScrollReaderTarget(child) || _containsScrollReaderTarget(overlay)
-        case .swipeActions(_, _, let actions, let child):
-            return _containsScrollReaderTarget(child) || actions.contains(where: _containsScrollReaderTarget)
-        default:
-            return false
-        }
     }
 }
 
@@ -2523,6 +2501,12 @@ extension _UIRuntime {
 
 struct _TextEditor {
     let handle: (_KeyEvent) -> Void
+    let replace: ((String) -> Void)?
+
+    init(handle: @escaping (_KeyEvent) -> Void, replace: ((String) -> Void)? = nil) {
+        self.handle = handle
+        self.replace = replace
+    }
 }
 
 public enum _KeyEvent: Sendable {

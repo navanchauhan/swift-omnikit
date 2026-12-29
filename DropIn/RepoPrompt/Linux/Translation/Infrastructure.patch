@@ -1,0 +1,2237 @@
+diff --git a/Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/SDK/ClaudeNativeProcessSessionController.swift b/Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/SDK/ClaudeNativeProcessSessionController.swift
+index 3003fbfe..cd33e4dc 100644
+--- a/Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/SDK/ClaudeNativeProcessSessionController.swift
++++ b/Sources/RepoPrompt/Infrastructure/AI/Providers/ClaudeCode/SDK/ClaudeNativeProcessSessionController.swift
+@@ -1,5 +1,17 @@
++#if os(Linux)
++import Glibc
++#else
+ import Darwin
++#endif
+ import Foundation
+ 
++private func nonBlockingWait(pid: pid_t, status: UnsafeMutablePointer<Int32>) -> pid_t {
++    #if os(Linux)
++    Glibc.waitpid(pid, status, WNOHANG)
++    #else
++    Darwin.waitpid(pid, status, WNOHANG)
++    #endif
++}
++
+ final actor ClaudeNativeProcessSessionController {
+     private static let rawEventLogFilePathKey = "claudeRawEventLogFilePath"
+@@ -264,5 +276,5 @@ final actor ClaudeNativeProcessSessionController {
+             )
+             var status: Int32 = 0
+-            _ = Darwin.waitpid(pid, &status, WNOHANG)
++            _ = nonBlockingWait(pid: pid, status: &status)
+             // Schedule an async reap so the child is collected even if the
+             // non-blocking waitpid above did not reap it. The detached task is
+diff --git a/Sources/RepoPrompt/Infrastructure/AI/Providers/Codex/AppServer/CodexAppServerClient.swift b/Sources/RepoPrompt/Infrastructure/AI/Providers/Codex/AppServer/CodexAppServerClient.swift
+index 77bfee69..b3e87f2c 100644
+--- a/Sources/RepoPrompt/Infrastructure/AI/Providers/Codex/AppServer/CodexAppServerClient.swift
++++ b/Sources/RepoPrompt/Infrastructure/AI/Providers/Codex/AppServer/CodexAppServerClient.swift
+@@ -1,4 +1,6 @@
+ import Darwin
++#if !os(Linux)
+ import Darwin.POSIX.fcntl
++#endif
+ import Foundation
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/CodeMapSecureFileRemoval.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/CodeMapSecureFileRemoval.swift
+index 1808761e..4828947a 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/CodeMapSecureFileRemoval.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/CodeMapSecureFileRemoval.swift
+@@ -76,4 +76,22 @@ enum CodeMapSecureFileRemoval {
+         for _ in 0 ..< maximumPrivateNameAttempts {
+             let candidate = ".delete.\(getpid()).\(UUID().uuidString.lowercased())"
++#if os(Linux)
++            // Linux does not expose renameatx_np(RENAME_EXCL). Create an
++            // exclusive same-directory hard link, then remove the public name;
++            // the retained descriptor and identity checks below still guard
++            // against a source-path substitution race.
++            if linkat(parentDescriptor, name, parentDescriptor, candidate, 0) == 0 {
++                if unlinkat(parentDescriptor, name, 0) != 0, errno != ENOENT {
++                    let unlinkError = errno
++                    _ = unlinkat(parentDescriptor, candidate, 0)
++                    throw CodeMapSecureFileRemovalError.ioFailure(
++                        operation: "private-rename",
++                        code: unlinkError
++                    )
++                }
++                privateName = candidate
++                break
++            }
++#else
+             if renameatx_np(
+                 parentDescriptor,
+@@ -86,4 +104,5 @@ enum CodeMapSecureFileRemoval {
+                 break
+             }
++#endif
+             if errno == ENOENT { return false }
+             guard errno == EEXIST else { throw ioError("private-rename") }
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemProviding.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemProviding.swift
+index b8ee741e..73229baf 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemProviding.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemProviding.swift
+@@ -41,7 +41,7 @@ public protocol FileSystemProviding {
+ extension FileManager: FileSystemProviding {
+     public func moveItemToTrash(at url: URL) throws -> URL? {
+-        var resultingItemURL: NSURL?
++        var resultingItemURL: URL?
+         try trashItem(at: url, resultingItemURL: &resultingItemURL)
+-        return resultingItemURL as URL?
++        return resultingItemURL
+     }
+ }
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryEnumeration.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryEnumeration.swift
+index 7d6810fe..2e0d4f81 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryEnumeration.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryEnumeration.swift
+@@ -1367,8 +1367,5 @@ extension FileSystemService {
+ 
+     func getCoreCount() -> Int {
+-        var count: Int32 = 0
+-        var size = MemoryLayout<Int32>.size
+-        sysctlbyname("hw.ncpu", &count, &size, nil, 0)
+-        return Int(count)
++        ProcessInfo.processInfo.processorCount
+     }
+ }
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryListing.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryListing.swift
+index b9c41993..b66ba4c5 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryListing.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+DirectoryListing.swift
+@@ -2,6 +2,14 @@ import Foundation
+ #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+     import Darwin
+-#else
++#elseif os(Linux)
+     import Glibc
++#else
++    import Darwin
++#endif
++
++#if os(Linux)
++    private typealias RepoPromptDirectoryPointer = OpaquePointer
++#else
++    private typealias RepoPromptDirectoryPointer = UnsafeMutablePointer<DIR>
+ #endif
+ 
+@@ -150,11 +158,17 @@ extension FileSystemService {
+         static let current: Self = {
+             let recordLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_reclen)!
+-            let nameLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_namlen)!
+             let typeOffset = MemoryLayout<dirent>.offset(of: \dirent.d_type)!
+             let nameOffset = MemoryLayout<dirent>.offset(of: \dirent.d_name)!
+             let nameCapacity = MemoryLayout.size(ofValue: dirent().d_name)
++            #if os(Linux)
++                let nameLengthOffset = nameOffset
++                let nameLengthFieldEnd = 0
++            #else
++                let nameLengthOffset = MemoryLayout<dirent>.offset(of: \dirent.d_namlen)!
++                let nameLengthFieldEnd = nameLengthOffset + MemoryLayout<UInt16>.size
++            #endif
+             let scalarFieldsEnd = max(
+                 recordLengthOffset + MemoryLayout<UInt16>.size,
+-                nameLengthOffset + MemoryLayout<UInt16>.size,
++                nameLengthFieldEnd,
+                 typeOffset + MemoryLayout<UInt8>.size
+             )
+@@ -215,4 +229,25 @@ extension FileSystemService {
+     }
+ 
++    #if os(Linux)
++        private static func decodeDirentName(_ entryPtr: UnsafePointer<dirent>) -> DecodedDirentName? {
++            let entry = entryPtr.pointee
++            return withUnsafeBytes(of: entry.d_name) { rawBuffer -> DecodedDirentName? in
++            let buffer = rawBuffer.bindMemory(to: UInt8.self)
++            let maxCount = buffer.count
++            guard maxCount > 0 else { return nil }
++            guard let length = buffer.firstIndex(of: 0), length > 0 else { return nil }
++            guard length > 0 else { return nil }
++            let bytes = Data(buffer.prefix(length))
++            var nullTerminatedName = bytes.map { CChar(bitPattern: $0) }
++            nullTerminatedName.append(0)
++            return DecodedDirentName(
++                name: String(decoding: bytes, as: UTF8.self),
++                bytes: bytes,
++                nullTerminatedName: nullTerminatedName,
++                dType: entry.d_type
++            )
++        }
++    }
++    #else
+     /// Decodes only the variable-length record returned by `readdir`/`scandir`.
+     /// Reading `entryPtr.pointee` would copy the full imported `dirent`, even when
+@@ -233,4 +268,5 @@ extension FileSystemService {
+         return decodeDirentRecord(UnsafeRawBufferPointer(start: rawPointer, count: recordLength))
+     }
++    #endif
+ 
+     private static func decodeDirentRecord(_ record: UnsafeRawBufferPointer) -> DecodedDirentName? {
+@@ -247,8 +283,12 @@ extension FileSystemService {
+ 
+         let availableNameBytes = min(record.count - layout.nameOffset, layout.nameCapacity)
+-        let declaredNameLength = Int(record.loadUnaligned(
+-            fromByteOffset: layout.nameLengthOffset,
+-            as: UInt16.self
+-        ))
++        #if os(Linux)
++            let declaredNameLength = 0
++        #else
++            let declaredNameLength = Int(record.loadUnaligned(
++                fromByteOffset: layout.nameLengthOffset,
++                as: UInt16.self
++            ))
++        #endif
+         let length: Int
+         if declaredNameLength > 0 {
+@@ -283,5 +323,5 @@ extension FileSystemService {
+ 
+     private static func descriptorRelativeMode(
+-        dir: UnsafeMutablePointer<DIR>,
++        dir: RepoPromptDirectoryPointer,
+         name: [CChar]
+     ) -> UInt16 {
+@@ -297,5 +337,5 @@ extension FileSystemService {
+ 
+     private static func fileTypeFallback(
+-        dir: UnsafeMutablePointer<DIR>,
++        dir: RepoPromptDirectoryPointer,
+         name: [CChar]
+     ) -> (isDir: Bool, isSym: Bool) {
+@@ -385,7 +425,7 @@ extension FileSystemService {
+ 
+             switch Int32(dType) {
+-            case DT_DIR:
++            case Int32(DT_DIR):
+                 isDir = true
+-            case DT_LNK:
++            case Int32(DT_LNK):
+                 let fallback = fileTypeFallback(
+                     dir: dir,
+@@ -394,5 +434,5 @@ extension FileSystemService {
+                 isDir = fallback.isDir
+                 isSym = true
+-            case DT_UNKNOWN:
++            case Int32(DT_UNKNOWN):
+                 let fallback = fileTypeFallback(
+                     dir: dir,
+@@ -473,7 +513,7 @@ extension FileSystemService {
+ 
+             switch Int32(dType) {
+-            case DT_DIR:
++            case Int32(DT_DIR):
+                 isDir = true
+-            case DT_LNK:
++            case Int32(DT_LNK):
+                 isSym = true
+                 let fullPath = (path as NSString).appendingPathComponent(rawName)
+@@ -484,5 +524,5 @@ extension FileSystemService {
+                     isDir = true
+                 }
+-            case DT_UNKNOWN:
++            case Int32(DT_UNKNOWN):
+                 // If d_type is unknown, do a stat() fallback
+                 let fullPath = (path as NSString).appendingPathComponent(rawName)
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FSEvents.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FSEvents.swift
+index 6459b8d1..ba10e01c 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FSEvents.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FSEvents.swift
+@@ -560,7 +560,11 @@ extension FileSystemService {
+         // the signal so strict seeded replay rejects it even when its path would
+         // otherwise be ignored by the immutable early-filter snapshot.
+-        let hasWrappedJournal = payload.entries.contains { entry in
+-            (entry.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped)) != 0
+-        }
++        #if os(Linux)
++            let hasWrappedJournal = false
++        #else
++            let hasWrappedJournal = payload.entries.contains { entry in
++                (entry.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagEventIdsWrapped)) != 0
++            }
++        #endif
+         let filterResult = if hasWrappedJournal {
+             FileSystemWatcherEarlyFilter.Result(payload: payload, filteredEntryCount: 0)
+@@ -867,5 +871,5 @@ extension FileSystemService {
+             var parts: [String] = []
+ 
+-            func check(_ flag: Int, _ name: String) {
++            func check(_ flag: FSEventStreamEventFlags, _ name: String) {
+                 if (raw & UInt32(flag)) != 0 { parts.append(name) }
+             }
+@@ -921,6 +925,5 @@ extension FileSystemService {
+         let raw = UInt32(flags)
+ 
+-        /// FSEvents constants are Int on macOS, convert to UInt32 for bitwise comparison
+-        func has(_ flag: Int) -> Bool {
++        func has(_ flag: FSEventStreamEventFlags) -> Bool {
+             (raw & UInt32(flag)) != 0
+         }
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FileOperations.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FileOperations.swift
+index d388cc93..f7172321 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FileOperations.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+FileOperations.swift
+@@ -4,5 +4,5 @@ import RepoPromptDomainRuntime
+     import Darwin
+ #else
+-    import Glibc
++    import Darwin
+ #endif
+ 
+@@ -637,7 +637,7 @@ extension FileSystemService {
+ 
+     private nonisolated static func moveURLToTrashOffActor(_ url: URL) throws -> URL? {
+-        var resultingItemURL: NSURL?
++        var resultingItemURL: URL?
+         try FileManager.default.trashItem(at: url, resultingItemURL: &resultingItemURL)
+-        return resultingItemURL as URL?
++        return resultingItemURL
+     }
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+SeededInitialization.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+SeededInitialization.swift
+index 28e1df21..13d2f514 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+SeededInitialization.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService+SeededInitialization.swift
+@@ -1,3 +1,4 @@
+ import CoreServices
++import Darwin
+ import Foundation
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService.swift
+index 15093e47..54a063d9 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemService.swift
+@@ -417,5 +417,11 @@ actor FileSystemService {
+         watcherIngressMailbox = FileSystemWatcherIngressMailbox(maxQueuedRawEntries: Self.maxPendingRawEvents)
+         watcherEarlyFilter = FileSystemWatcherEarlyFilter(rootPath: path)
+-        nextFSEventStreamStartEventID = FSEventsGetCurrentEventId()
++        #if os(Linux)
++            // Linux has no FSEvents journal; the compatibility watcher uses a
++            // zero watermark and relies on its directory-scan recovery path.
++            nextFSEventStreamStartEventID = 0
++        #else
++            nextFSEventStreamStartEventID = FSEventsGetCurrentEventId()
++        #endif
+ 
+         // Configure parallelism caps based on available cores
+@@ -555,5 +561,9 @@ actor FileSystemService {
+             )
+             watcherEarlyFilter = FileSystemWatcherEarlyFilter(rootPath: path)
+-            nextFSEventStreamStartEventID = FSEventsGetCurrentEventId()
++            #if os(Linux)
++                nextFSEventStreamStartEventID = 0
++            #else
++                nextFSEventStreamStartEventID = FSEventsGetCurrentEventId()
++            #endif
+ 
+             // Configure parallelism caps (allow test overrides)
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemServiceTypes.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemServiceTypes.swift
+index 9ba3a0e6..433663d0 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemServiceTypes.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/FileSystemServiceTypes.swift
+@@ -1,5 +1,7 @@
+ import CoreServices
+ import Foundation
+-#if DEBUG || EDIT_FLOW_PERF
++#if os(Linux)
++    import OSLog
++#elseif DEBUG || EDIT_FLOW_PERF
+     import os
+ #endif
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/IgnoreRulesManager.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/IgnoreRulesManager.swift
+index 2d4346d9..126922d5 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/IgnoreRulesManager.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/IgnoreRulesManager.swift
+@@ -392,7 +392,7 @@ actor IgnoreRulesManager {
+         maximumBytes: Int = 4 * 1024 * 1024
+     ) throws -> String {
+-        let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
++        let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+         guard descriptor >= 0 else { throw MandatoryGitIgnoreControlError.unavailable }
+-        defer { Darwin.close(descriptor) }
++        defer { close(descriptor) }
+         var before = stat()
+         guard fstat(descriptor, &before) == 0 else {
+@@ -406,5 +406,5 @@ actor IgnoreRulesManager {
+         while true {
+             try Task.checkCancellation()
+-            let amount = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
++            let amount = buffer.withUnsafeMutableBytes { read(descriptor, $0.baseAddress, $0.count) }
+             if amount == 0 { break }
+             if amount < 0 {
+diff --git a/Sources/RepoPrompt/Infrastructure/FileSystem/SpillBackedSortedArtifactStore.swift b/Sources/RepoPrompt/Infrastructure/FileSystem/SpillBackedSortedArtifactStore.swift
+index 679869ae..8e4734e1 100644
+--- a/Sources/RepoPrompt/Infrastructure/FileSystem/SpillBackedSortedArtifactStore.swift
++++ b/Sources/RepoPrompt/Infrastructure/FileSystem/SpillBackedSortedArtifactStore.swift
+@@ -2,4 +2,7 @@ import CryptoKit
+ import Darwin
+ import Foundation
++#if os(Linux)
++import Glibc
++#endif
+ 
+ enum SpillBackedSortedArtifactOrdering {
+@@ -338,8 +341,15 @@ final class SpillBackedSortedArtifactStore: @unchecked Sendable {
+         format: some SpillBackedSortedArtifactFormat
+     ) throws {
++#if os(Linux)
++        var information = statvfs()
++        guard statvfs(directoryURL.path, &information) == 0 else {
++            throw format.error(.io(operation: "statvfs", code: errno))
++        }
++#else
+         var information = statfs()
+         guard statfs(directoryURL.path, &information) == 0 else {
+             throw format.error(.io(operation: "statfs", code: errno))
+         }
++#endif
+         let available = UInt64(information.f_bavail) * UInt64(information.f_bsize)
+         guard available >= policy.minimumFreeDiskBytes else {
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketOwnership.swift b/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketOwnership.swift
+index 8a85bc5b..86633d7a 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketOwnership.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketOwnership.swift
+@@ -265,5 +265,5 @@ final class BootstrapSocketOwnership: @unchecked Sendable {
+ 
+     private static func probeSocket(at url: URL) throws -> ProbeResult {
+-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = Darwin.socket(Darwin.AF_UNIX, Darwin.SOCK_STREAM, 0)
+         guard fd >= 0 else {
+             throw OwnershipError.socketProbeFailed(path: url.path, errno: errno)
+@@ -272,5 +272,5 @@ final class BootstrapSocketOwnership: @unchecked Sendable {
+ 
+         var address = sockaddr_un()
+-        address.sun_family = sa_family_t(AF_UNIX)
++        address.sun_family = sa_family_t(Darwin.AF_UNIX)
+         let pathBytes = url.path.utf8CString
+         guard pathBytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketServer.swift b/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketServer.swift
+index d746dd21..6aaf8348 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketServer.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/BootstrapSocketServer.swift
+@@ -287,5 +287,5 @@ actor BootstrapSocketServer {
+ 
+         // Create socket
+-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = Darwin.socket(Darwin.AF_UNIX, Darwin.SOCK_STREAM, 0)
+         guard fd >= 0 else {
+             socketOwnership = nil
+@@ -307,9 +307,9 @@ actor BootstrapSocketServer {
+         // Disable SIGPIPE
+         var noSigPipe: Int32 = 1
+-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        Darwin.setsockopt(fd, Darwin.SOL_SOCKET, Darwin.SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+ 
+         // Bind to socket path
+         var addr = sockaddr_un()
+-        addr.sun_family = sa_family_t(AF_UNIX)
++        addr.sun_family = sa_family_t(Darwin.AF_UNIX)
+ 
+         let pathBytes = socketURL.path.utf8CString
+@@ -331,5 +331,5 @@ actor BootstrapSocketServer {
+         let bindResult = withUnsafePointer(to: &addr) { ptr in
+             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
+-                bind(fd, sockaddrPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
++                Darwin.bind(fd, sockaddrPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+             }
+         }
+@@ -357,5 +357,5 @@ actor BootstrapSocketServer {
+ 
+         // Listen with generous backlog for connection bursts
+-        guard listen(fd, 128) == 0 else {
++        guard Darwin.listen(fd, 128) == 0 else {
+             let listenErrno = errno
+             Darwin.close(fd)
+@@ -412,5 +412,5 @@ actor BootstrapSocketServer {
+         nonisolated static func debugExerciseHandshakeIOLeaseReleaseRacingShutdown() throws -> DebugHandshakeIOLeaseShutdownRaceResult {
+             var descriptors = [Int32](repeating: -1, count: 2)
+-            guard Darwin.socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0 else {
++            guard Darwin.socketpair(Darwin.AF_UNIX, Darwin.SOCK_STREAM, 0, &descriptors) == 0 else {
+                 throw DebugHandshakeIOLeaseShutdownRaceError.socketPairCreationFailed(errno: errno)
+             }
+@@ -597,5 +597,5 @@ actor BootstrapSocketServer {
+             let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
+                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
+-                    accept(fd, sockaddrPtr, &clientAddrLen)
++                    Darwin.accept(fd, sockaddrPtr, &clientAddrLen)
+                 }
+             }
+@@ -769,5 +769,5 @@ actor BootstrapSocketServer {
+         // Disable SIGPIPE on client socket
+         var noSigPipe: Int32 = 1
+-        setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        Darwin.setsockopt(clientFD, Darwin.SOL_SOCKET, Darwin.SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+ 
+         // Read handshake request (with timeout)
+@@ -1016,5 +1016,5 @@ actor BootstrapSocketServer {
+         // This ensures we don't block forever if client stops reading
+         var timeout = timeval(tv_sec: 5, tv_usec: 0)
+-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
++        Darwin.setsockopt(fd, Darwin.SOL_SOCKET, Darwin.SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+ 
+         let bytes = [UInt8](payload)
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/MCPConnectionManager.swift b/Sources/RepoPrompt/Infrastructure/MCP/MCPConnectionManager.swift
+index 7b96bfe8..5eefa3d2 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/MCPConnectionManager.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/MCPConnectionManager.swift
+@@ -6822,10 +6822,9 @@ actor ServerNetworkManager {
+ 
+         let hasReservedPIDGatedPolicy = hasPIDGatedPendingPolicy(for: clientName)
+-        switch descendantStatus {
+-        case true:
++        if descendantStatus == true {
+             return hasReservedPIDGatedPolicy ? nil : .ready
+-        case false:
++        } else if descendantStatus == false {
+             return hasReservedPIDGatedPolicy ? nil : .notRequired
+-        case nil:
++        } else {
+             return nil
+         }
+@@ -6918,10 +6917,8 @@ actor ServerNetworkManager {
+         }
+ 
+-        switch isExpectedAgentDescendant(clientName: clientName, clientPid: clientPid) {
+-        case true:
+-            break
+-        case false, nil:
++        if isExpectedAgentDescendant(clientName: clientName, clientPid: clientPid) != true {
+             return .notRequired
+         }
++
+         return await waitForAgentPolicyAdmission(
+             clientName: clientName,
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/MCPExternalEventsMonitor.swift b/Sources/RepoPrompt/Infrastructure/MCP/MCPExternalEventsMonitor.swift
+index dbacb5d2..d254df0e 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/MCPExternalEventsMonitor.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/MCPExternalEventsMonitor.swift
+@@ -21,5 +21,9 @@ final class MCPExternalEventsMonitor: ObservableObject {
+ 
+     private let eventsDirectory: URL
+-    private var dispatchSource: DispatchSourceFileSystemObject?
++    #if os(Linux)
++        private var dispatchSource: DispatchSourceFileSystemObject?
++    #else
++        private var dispatchSource: (any DispatchSourceFileSystemObject)?
++    #endif
+     private var directoryFileDescriptor: Int32 = -1
+     private var lastSeenFilename: String?
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/MCPService.swift b/Sources/RepoPrompt/Infrastructure/MCP/MCPService.swift
+index f16f7c0f..9278bdb1 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/MCPService.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/MCPService.swift
+@@ -39,9 +39,25 @@ actor MCPService: Sendable {
+     )
+ 
+-    /// Async publisher for incremental updates
+-    private let updates = AsyncStream.makeStream(of: Snapshot.self)
++    // Each window needs every snapshot. Iterating one shared AsyncStream
++    // would distribute successive approval requests among different windows.
++    private var subscribers: [UUID: AsyncStream<Snapshot>.Continuation] = [:]
+ 
+-    nonisolated var stateStream: AsyncStream<Snapshot> {
+-        updates.stream
++    func stateStream() -> AsyncStream<Snapshot> {
++        let id = UUID()
++        let (stream, continuation) = AsyncStream.makeStream(of: Snapshot.self, bufferingPolicy: .bufferingNewest(1))
++        continuation.onTermination = { [weak self] _ in
++            Task { await self?.removeSubscriber(id) }
++        }
++        subscribers[id] = continuation
++        continuation.yield(state)
++        return stream
++    }
++
++    private func removeSubscriber(_ id: UUID) {
++        subscribers[id] = nil
++    }
++
++    private func publishState() {
++        for subscriber in subscribers.values { subscriber.yield(state) }
+     }
+ 
+@@ -180,5 +196,5 @@ actor MCPService: Sendable {
+                 activeStartAttempt = nil
+                 state.isRunning = false
+-                updates.continuation.yield(state)
++                publishState()
+             }
+             throw error
+@@ -195,5 +211,5 @@ actor MCPService: Sendable {
+         activeStartAttempt = nil
+         state.isRunning = true
+-        updates.continuation.yield(state)
++        publishState()
+     }
+ 
+@@ -209,5 +225,5 @@ actor MCPService: Sendable {
+         supersededStartAttempt?.task.cancel()
+         state.isRunning = false
+-        updates.continuation.yield(state)
++        publishState()
+ 
+         let predecessor = activeTeardownAttempt?.task
+@@ -229,5 +245,5 @@ actor MCPService: Sendable {
+         joinedWindowIDs.insert(windowID)
+         mcpServiceLog("Window \(windowID) attached to process-owned MCP presentation")
+-        updates.continuation.yield(state)
++        publishState()
+     }
+ 
+@@ -235,15 +251,15 @@ actor MCPService: Sendable {
+         joinedWindowIDs.remove(windowID)
+         mcpServiceLog("Window \(windowID) detached from process-owned MCP presentation")
+-        updates.continuation.yield(state)
++        publishState()
+     }
+ 
+     /// Force a state refresh (useful when UI needs immediate update)
+     func refreshState() async {
+-        updates.continuation.yield(state)
++        publishState()
+     }
+ 
+     func updateDiagnostics(_ diag: MCPDiagnostics) {
+         state.diagnostics = diag
+-        updates.continuation.yield(state)
++        publishState()
+     }
+ 
+@@ -256,5 +272,5 @@ actor MCPService: Sendable {
+         }
+         // Trigger state update so the UI refreshes the dashboard
+-        updates.continuation.yield(state)
++        publishState()
+     }
+ 
+@@ -312,14 +328,11 @@ actor MCPService: Sendable {
+             alwaysAllow: alwaysAllow
+         )
+-        // Clear the pending client ID and notify observers.
+-        state.pendingClientID = nil
+-        updates.continuation.yield(state)
+     }
+ 
+     /// Controller → Service callback - called when a new client requests approval
+-    private func setPendingApproval(_ clientID: String?) {
++    func setPendingApproval(_ clientID: String?) {
+         mcpServiceLog("Setting pending approval for client: \(clientID ?? "nil")")
+         state.pendingClientID = clientID
+-        updates.continuation.yield(state)
++        publishState()
+     }
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/ServerController.swift b/Sources/RepoPrompt/Infrastructure/MCP/ServerController.swift
+index 2871efc5..32641580 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/ServerController.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/ServerController.swift
+@@ -665,4 +665,5 @@ final actor ServerController: ObservableObject {
+         }
+ 
++        await mcpService?.setPendingApproval(nil)
+         await activateNextQueuedApprovalIfNeeded()
+     }
+@@ -712,4 +713,5 @@ final actor ServerController: ObservableObject {
+         // Notify resolution callback if needed
+         onApprovalResolved?(allow)
++        await mcpService?.setPendingApproval(nil)
+         await activateNextQueuedApprovalIfNeeded()
+     }
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/UnixSocketMCPTransport.swift b/Sources/RepoPrompt/Infrastructure/MCP/UnixSocketMCPTransport.swift
+index c3271ff7..1e1bb26e 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/UnixSocketMCPTransport.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/UnixSocketMCPTransport.swift
+@@ -8,4 +8,5 @@
+ 
+ import Foundation
++import Darwin
+ import Logging
+ import MCP
+@@ -650,5 +651,5 @@ public actor UnixSocketMCPTransport: Transport {
+ 
+         // Create socket
+-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = Darwin.socket(Darwin.AF_UNIX, Darwin.SOCK_STREAM, 0)
+         guard fd >= 0 else {
+             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT)
+@@ -664,5 +665,5 @@ public actor UnixSocketMCPTransport: Transport {
+         // Set up socket address
+         var addr = sockaddr_un()
+-        addr.sun_family = sa_family_t(AF_UNIX)
++        addr.sun_family = sa_family_t(Darwin.AF_UNIX)
+ 
+         let path = socketURL.path
+@@ -699,5 +700,5 @@ public actor UnixSocketMCPTransport: Transport {
+         // Disable SIGPIPE on this socket
+         var noSigPipe: Int32 = 1
+-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        Darwin.setsockopt(fd, Darwin.SOL_SOCKET, Darwin.SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+ 
+         // Set non-blocking mode for non-blocking writes
+@@ -812,5 +813,5 @@ public actor UnixSocketMCPTransport: Transport {
+             // Disable SIGPIPE on this socket.
+             var noSigPipe: Int32 = 1
+-            setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++            Darwin.setsockopt(socketFD, Darwin.SOL_SOCKET, Darwin.SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+ 
+             #if DEBUG
+diff --git a/Sources/RepoPrompt/Infrastructure/MCP/ViewModels/MCPServerViewModel.swift b/Sources/RepoPrompt/Infrastructure/MCP/ViewModels/MCPServerViewModel.swift
+index 82fa29b1..a9c436e7 100644
+--- a/Sources/RepoPrompt/Infrastructure/MCP/ViewModels/MCPServerViewModel.swift
++++ b/Sources/RepoPrompt/Infrastructure/MCP/ViewModels/MCPServerViewModel.swift
+@@ -2746,10 +2746,8 @@ final class MCPServerViewModel: ObservableObject {
+     /// Runs once during init, so no cancellation handling needed.
+     private func observeService() {
+-        Task { [weak self] in
+-            guard let self else { return }
+-
+-            for await snapshot in service.stateStream {
+-                // Hop back to the main actor for all UI/state mutations
+-                await apply(snapshot)
++        Task { [weak self, service] in
++            for await snapshot in await service.stateStream() {
++                guard let self else { return }
++                await self.apply(snapshot)
+             }
+         }
+diff --git a/Sources/RepoPrompt/Infrastructure/Networking/HTTPClient.swift b/Sources/RepoPrompt/Infrastructure/Networking/HTTPClient.swift
+index 258afa10..77eee904 100644
+--- a/Sources/RepoPrompt/Infrastructure/Networking/HTTPClient.swift
++++ b/Sources/RepoPrompt/Infrastructure/Networking/HTTPClient.swift
+@@ -6,7 +6,48 @@ struct HTTPResponse {
+ }
+ 
++#if os(Linux)
++struct HTTPBufferedBytes: AsyncSequence, Sendable {
++    typealias Element = UInt8
++
++    let data: Data
++
++    struct AsyncIterator: AsyncIteratorProtocol {
++        private let bytes: [UInt8]
++        private var index: Int = 0
++
++        init(data: Data) {
++            self.bytes = Array(data)
++        }
++
++        mutating func next() async throws -> UInt8? {
++            guard index < bytes.count else { return nil }
++            defer { index += 1 }
++            return bytes[index]
++        }
++    }
++
++    func makeAsyncIterator() -> AsyncIterator {
++        AsyncIterator(data: data)
++    }
++
++    var lines: AsyncThrowingStream<String, Error> {
++        AsyncThrowingStream { continuation in
++            let text = String(data: data, encoding: .utf8) ?? ""
++            for line in text.split(whereSeparator: \.isNewline) {
++                continuation.yield(String(line))
++            }
++            continuation.finish()
++        }
++    }
++}
++
++typealias HTTPResponseByteStream = HTTPBufferedBytes
++#else
++typealias HTTPResponseByteStream = URLSession.AsyncBytes
++#endif
++
+ protocol HTTPClient: Sendable {
+     func data(for request: URLRequest) async throws -> HTTPResponse
+-    func bytes(for request: URLRequest) async throws -> (bytes: URLSession.AsyncBytes, http: HTTPURLResponse)
++    func bytes(for request: URLRequest) async throws -> (bytes: HTTPResponseByteStream, http: HTTPURLResponse)
+ }
+ 
+@@ -31,5 +72,9 @@ final class DefaultHTTPClient: HTTPClient, @unchecked Sendable {
+     }
+ 
+-    func bytes(for request: URLRequest) async throws -> (bytes: URLSession.AsyncBytes, http: HTTPURLResponse) {
++    func bytes(for request: URLRequest) async throws -> (bytes: HTTPResponseByteStream, http: HTTPURLResponse) {
++        #if os(Linux)
++        let response = try await data(for: request)
++        return (bytes: HTTPBufferedBytes(data: response.data), http: response.http)
++        #else
+         let (bytes, response) = try await session.bytes(for: request)
+         guard let http = response as? HTTPURLResponse else {
+@@ -37,4 +82,5 @@ final class DefaultHTTPClient: HTTPClient, @unchecked Sendable {
+         }
+         return (bytes: bytes, http: http)
++        #endif
+     }
+ 
+@@ -43,5 +89,7 @@ final class DefaultHTTPClient: HTTPClient, @unchecked Sendable {
+         config.timeoutIntervalForRequest = requestTimeout
+         config.timeoutIntervalForResource = resourceTimeout
++        #if !os(Linux)
+         config.waitsForConnectivity = false
++        #endif
+         return config
+     }
+diff --git a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactCatalog.swift b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactCatalog.swift
+index e5522125..e2240845 100644
+--- a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactCatalog.swift
++++ b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactCatalog.swift
+@@ -3,4 +3,57 @@ import Darwin
+ import Foundation
+ import RepoPromptCodeMapCore
++#if os(Linux)
++    import Glibc
++    private typealias RepoPromptCatalogDirectoryStream = OpaquePointer
++#else
++    private typealias RepoPromptCatalogDirectoryStream = UnsafeMutablePointer<DIR>
++#endif
++
++#if os(Linux)
++    @_silgen_name("renameat2")
++    private func repoPromptLinuxRenameAt2(
++        _ oldDirectory: Int32,
++        _ oldPath: UnsafePointer<CChar>,
++        _ newDirectory: Int32,
++        _ newPath: UnsafePointer<CChar>,
++        _ flags: UInt32
++    ) -> Int32
++#endif
++
++@inline(__always)
++func repoPromptRenameAtNoReplace(
++    _ oldDirectory: Int32,
++    _ oldPath: String,
++    _ newDirectory: Int32,
++    _ newPath: String
++) -> Int32 {
++#if os(Linux)
++    oldPath.withCString { oldPointer in
++        newPath.withCString { newPointer in
++            repoPromptLinuxRenameAt2(oldDirectory, oldPointer, newDirectory, newPointer, 1)
++        }
++    }
++#else
++    renameatx_np(oldDirectory, oldPath, newDirectory, newPath, UInt32(RENAME_EXCL))
++#endif
++}
++
++@inline(__always)
++func repoPromptRenameAtExchange(
++    _ oldDirectory: Int32,
++    _ oldPath: String,
++    _ newDirectory: Int32,
++    _ newPath: String
++) -> Int32 {
++#if os(Linux)
++    oldPath.withCString { oldPointer in
++        newPath.withCString { newPointer in
++            repoPromptLinuxRenameAt2(oldDirectory, oldPointer, newDirectory, newPointer, 2)
++        }
++    }
++#else
++    renameatx_np(oldDirectory, oldPath, newDirectory, newPath, UInt32(RENAME_SWAP))
++#endif
++}
+ 
+ enum CodeMapArtifactCatalogError: Error, Equatable {
+@@ -143,5 +196,5 @@ final class CodeMapArtifactCatalogScanSession {
+         let directory: CatalogDirectory
+         let components: [String]
+-        let stream: UnsafeMutablePointer<DIR>
++        let stream: RepoPromptCatalogDirectoryStream
+         let parent: CatalogDirectory?
+         let componentName: String?
+@@ -918,10 +971,9 @@ struct CodeMapArtifactCatalog {
+             let artifactDestination = "\(artifactName).\(token)"
+             let sourceArtifact = try Self.openSecureFile(parent: sourceArtifacts, name: artifactName)
+-            guard renameatx_np(
++            guard repoPromptRenameAtNoReplace(
+                 sourceArtifacts.rawValue,
+                 artifactName,
+                 destinationArtifacts.rawValue,
+-                artifactDestination,
+-                UInt32(RENAME_EXCL)
++                artifactDestination
+             ) == 0 else {
+                 if errno == ENOENT { return .missingOrChanged }
+@@ -1443,10 +1495,9 @@ struct CodeMapArtifactCatalog {
+         try Self.writeAll(descriptor, data: data)
+         try Self.synchronize(descriptor, operation: "tombstone-temp-fsync")
+-        let result = renameatx_np(
++        let result = repoPromptRenameAtNoReplace(
+             shard.rawValue,
+             temporaryName,
+             shard.rawValue,
+-            tombstone.metadataName,
+-            UInt32(RENAME_EXCL)
++            tombstone.metadataName
+         )
+         if result != 0, errno == EEXIST {
+@@ -1994,5 +2045,9 @@ struct CodeMapArtifactCatalog {
+     private static func processIsActive(_ pid: pid_t) -> Bool {
+         if pid == getpid() { return true }
+-        if kill(pid, 0) == 0 { return true }
++        #if os(Linux)
++            if Glibc.kill(pid, 0) == 0 { return true }
++        #else
++            if Darwin.kill(pid, 0) == 0 { return true }
++        #endif
+         return errno != ESRCH
+     }
+diff --git a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactFileStore.swift b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactFileStore.swift
+index ed3f6f88..f517c7df 100644
+--- a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactFileStore.swift
++++ b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapArtifactFileStore.swift
+@@ -3,4 +3,7 @@ import Darwin
+ import Foundation
+ import RepoPromptCodeMapCore
++#if os(Linux)
++    import Glibc
++#endif
+ 
+ enum CodeMapArtifactFileStoreError: Error, Equatable {
+@@ -661,10 +664,9 @@ struct CodeMapArtifactFileStore {
+         }
+         try Self.validateDirectoryPath(parent, parent: artifactsParent, name: shardName)
+-        let renameResult = renameatx_np(
++        let renameResult = repoPromptRenameAtNoReplace(
+             parent.rawValue,
+             temporaryName,
+             parent.rawValue,
+-            destination,
+-            UInt32(RENAME_EXCL)
++            destination
+         )
+         guard renameResult == 0 else {
+@@ -718,10 +720,9 @@ struct CodeMapArtifactFileStore {
+         for _ in 0 ..< Self.maximumPublishAttempts {
+             let destination = "\(key.storageDigestHex).\(UUID().uuidString.lowercased())"
+-            if renameatx_np(
++            if repoPromptRenameAtNoReplace(
+                 parent.rawValue,
+                 key.storageDigestHex,
+                 shard.rawValue,
+-                destination,
+-                UInt32(RENAME_EXCL)
++                destination
+             ) == 0 {
+                 let quarantinedIdentity = try Self.validatedFileIdentity(
+@@ -775,10 +776,9 @@ struct CodeMapArtifactFileStore {
+         for _ in 0 ..< Self.maximumPublishAttempts {
+             let destination = "\(artifactName).\(UUID().uuidString.lowercased())"
+-            if renameatx_np(
++            if repoPromptRenameAtNoReplace(
+                 parent.rawValue,
+                 artifactName,
+                 destinationShard.rawValue,
+-                destination,
+-                UInt32(RENAME_EXCL)
++                destination
+             ) == 0 {
+                 let quarantined = try Self.validatedFileIdentity(
+@@ -1187,5 +1187,9 @@ struct CodeMapArtifactFileStore {
+     private static func processIsActive(_ pid: pid_t) -> Bool {
+         if pid == getpid() { return true }
+-        if kill(pid, 0) == 0 { return true }
++        #if os(Linux)
++            if Glibc.kill(pid, 0) == 0 { return true }
++        #else
++            if Darwin.kill(pid, 0) == 0 { return true }
++        #endif
+         return errno != ESRCH
+     }
+diff --git a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionExecutor.swift b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionExecutor.swift
+index efcb0932..6a4e54a4 100644
+--- a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionExecutor.swift
++++ b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionExecutor.swift
+@@ -2,4 +2,7 @@ import CoreFoundation
+ import Darwin
+ import Foundation
++#if os(Linux)
++    import Glibc
++#endif
+ 
+ struct CodeMapV6CacheDeletionReport: Equatable {
+@@ -451,10 +454,9 @@ struct CodeMapV6CacheDeletionExecutor {
+ 
+         let wroteCompletion: Bool
+-        if renameatx_np(
++        if repoPromptRenameAtNoReplace(
+             maintenanceDescriptor,
+             temporaryName,
+             maintenanceDescriptor,
+-            CodeMapV6CacheDeletionPolicy.completionFileName,
+-            UInt32(RENAME_EXCL)
++            CodeMapV6CacheDeletionPolicy.completionFileName
+         ) != 0 {
+             guard errno == EEXIST,
+@@ -488,10 +490,19 @@ struct CodeMapV6CacheDeletionExecutor {
+             let count = data.withUnsafeMutableBytes { buffer -> Int in
+                 guard let baseAddress = buffer.baseAddress else { return 0 }
+-                return Darwin.pread(
+-                    descriptor,
+-                    baseAddress.advanced(by: offset),
+-                    byteCount - offset,
+-                    off_t(offset)
+-                )
++                #if os(Linux)
++                    return Glibc.pread(
++                        descriptor,
++                        baseAddress.advanced(by: offset),
++                        byteCount - offset,
++                        off_t(offset)
++                    )
++                #else
++                    return Darwin.pread(
++                        descriptor,
++                        baseAddress.advanced(by: offset),
++                        byteCount - offset,
++                        off_t(offset)
++                    )
++                #endif
+             }
+             if count < 0, errno == EINTR { continue }
+diff --git a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionPlanner.swift b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionPlanner.swift
+index 423f4683..4ab27c9d 100644
+--- a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionPlanner.swift
++++ b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/CodeMapV6CacheDeletionPlanner.swift
+@@ -1,4 +1,7 @@
+ import Darwin
+ import Foundation
++#if os(Linux)
++    import Glibc
++#endif
+ 
+ struct CodeMapV6CacheDeletionTarget {
+@@ -311,10 +314,19 @@ struct CodeMapV6CacheDeletionPlanner {
+             let count = data.withUnsafeMutableBytes { buffer -> Int in
+                 guard let baseAddress = buffer.baseAddress else { return 0 }
+-                return Darwin.pread(
+-                    descriptor,
+-                    baseAddress.advanced(by: offset),
+-                    byteCount - offset,
+-                    off_t(offset)
+-                )
++                #if os(Linux)
++                    return Glibc.pread(
++                        descriptor,
++                        baseAddress.advanced(by: offset),
++                        byteCount - offset,
++                        off_t(offset)
++                    )
++                #else
++                    return Darwin.pread(
++                        descriptor,
++                        baseAddress.advanced(by: offset),
++                        byteCount - offset,
++                        off_t(offset)
++                    )
++                #endif
+             }
+             if count < 0, errno == EINTR { continue }
+diff --git a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/GitBlobCodeMapLocatorStore.swift b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/GitBlobCodeMapLocatorStore.swift
+index 0bb8d9c5..aea3bd48 100644
+--- a/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/GitBlobCodeMapLocatorStore.swift
++++ b/Sources/RepoPrompt/Infrastructure/Persistence/CodeMapArtifacts/GitBlobCodeMapLocatorStore.swift
+@@ -271,10 +271,9 @@ actor GitBlobCodeMapLocatorStore {
+             }
+ 
+-            if renameatx_np(
++            if repoPromptRenameAtNoReplace(
+                 shard.rawValue,
+                 temporaryName,
+                 shard.rawValue,
+-                name,
+-                UInt32(RENAME_EXCL)
++                name
+             ) == 0 {
+                 temporaryExists = false
+@@ -348,10 +347,9 @@ actor GitBlobCodeMapLocatorStore {
+             )
+ 
+-            guard renameatx_np(
++            guard repoPromptRenameAtExchange(
+                 shard.rawValue,
+                 temporaryName,
+                 shard.rawValue,
+-                name,
+-                UInt32(RENAME_SWAP)
++                name
+             ) == 0 else {
+                 throw Self.ioError("record-repair-swap")
+diff --git a/Sources/RepoPrompt/Infrastructure/Persistence/DurableArtifacts/DurableArtifactSecureIO.swift b/Sources/RepoPrompt/Infrastructure/Persistence/DurableArtifacts/DurableArtifactSecureIO.swift
+index 06e1099d..c49088c0 100644
+--- a/Sources/RepoPrompt/Infrastructure/Persistence/DurableArtifacts/DurableArtifactSecureIO.swift
++++ b/Sources/RepoPrompt/Infrastructure/Persistence/DurableArtifacts/DurableArtifactSecureIO.swift
+@@ -3,4 +3,16 @@ import Darwin
+ import Foundation
+ import Security
++#if os(Linux)
++import Glibc
++
++@_silgen_name("renameat2")
++private func durableArtifactLinuxRenameAt2(
++    _ oldDirectory: Int32,
++    _ oldPath: UnsafePointer<CChar>,
++    _ newDirectory: Int32,
++    _ newPath: UnsafePointer<CChar>,
++    _ flags: UInt32
++) -> Int32
++#endif
+ 
+ enum DurableArtifactCrashPoint: CaseIterable {
+@@ -579,5 +591,19 @@ enum DurableArtifactSecureIO {
+                 let (position, overflow) = offset.addingReportingOverflow(off_t(consumed))
+                 guard !overflow else { throw DurableArtifactStoreError.invalidFraming }
+-                let result = Darwin.pread(descriptor, base.advanced(by: consumed), count - consumed, position)
++                #if os(Linux)
++                    let result = Glibc.pread(
++                        descriptor,
++                        base.advanced(by: consumed),
++                        count - consumed,
++                        position
++                    )
++                #else
++                    let result = Darwin.pread(
++                        descriptor,
++                        base.advanced(by: consumed),
++                        count - consumed,
++                        position
++                    )
++                #endif
+                 if result < 0, errno == EINTR { continue }
+                 guard result > 0 else { throw DurableArtifactStoreError.invalidFraming }
+@@ -591,5 +617,9 @@ enum DurableArtifactSecureIO {
+         var byte: UInt8 = 0
+         while true {
+-            let result = Darwin.pread(descriptor, &byte, 1, offset)
++            #if os(Linux)
++                let result = Glibc.pread(descriptor, &byte, 1, offset)
++            #else
++                let result = Darwin.pread(descriptor, &byte, 1, offset)
++            #endif
+             if result < 0, errno == EINTR { continue }
+             if result < 0 { throw ioError("pread-eof") }
+@@ -631,11 +661,25 @@ enum DurableArtifactSecureIO {
+         to: String
+     ) throws -> Bool {
+-        let result = renameatx_np(
+-            fromParent.descriptor.rawValue,
+-            from,
+-            toParent.descriptor.rawValue,
+-            to,
+-            UInt32(RENAME_EXCL)
+-        )
++        #if os(Linux)
++            let result = from.withCString { fromPointer in
++                to.withCString { toPointer in
++                    durableArtifactLinuxRenameAt2(
++                        fromParent.descriptor.rawValue,
++                        fromPointer,
++                        toParent.descriptor.rawValue,
++                        toPointer,
++                        1
++                    )
++                }
++            }
++        #else
++            let result = renameatx_np(
++                fromParent.descriptor.rawValue,
++                from,
++                toParent.descriptor.rawValue,
++                to,
++                UInt32(RENAME_EXCL)
++            )
++        #endif
+         if result == 0 { return true }
+         if errno == EEXIST { return false }
+@@ -643,4 +687,47 @@ enum DurableArtifactSecureIO {
+     }
+ 
++    #if os(Linux)
++        private static func copyDescriptorNoReplace(
++            sourceDescriptor: Int32,
++            sourceIdentity: DurableArtifactFileIdentity,
++            destinationParent: DurableArtifactDirectory,
++            destinationName: String
++        ) throws -> Bool {
++            let temporaryName = ".clone.\(getpid()).\(UUID().uuidString.lowercased())"
++            let temporaryDescriptor = openat(
++                destinationParent.descriptor.rawValue,
++                temporaryName,
++                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
++                fileMode
++            )
++            guard temporaryDescriptor >= 0 else { throw ioError("descriptor-copy-create") }
++            var published = false
++            defer {
++                Glibc.close(temporaryDescriptor)
++                if !published {
++                    _ = unlinkat(destinationParent.descriptor.rawValue, temporaryName, 0)
++                }
++            }
++
++            var offset: off_t = 0
++            while offset < sourceIdentity.size {
++                let byteCount = min(64 * 1024, Int(sourceIdentity.size - offset))
++                let chunk = try preadExactly(sourceDescriptor, offset: offset, count: byteCount)
++                try writeAll(temporaryDescriptor, data: chunk)
++                offset += off_t(byteCount)
++            }
++            try synchronize(temporaryDescriptor, operation: "descriptor-copy-file-sync")
++
++            guard try noReplaceRename(
++                fromParent: destinationParent,
++                from: temporaryName,
++                toParent: destinationParent,
++                to: destinationName
++            ) else { return false }
++            published = true
++            return true
++        }
++    #endif
++
+     static func installValidatedDescriptorNoReplace(
+         sourceDescriptor: Int32,
+@@ -655,8 +742,17 @@ enum DurableArtifactSecureIO {
+ 
+         return try withDirectoryMutationAuthority(destinationParent) {
+-            if fclonefileat(sourceDescriptor, destinationParent.descriptor.rawValue, destinationName, 0) != 0 {
+-                if errno == EEXIST { return nil }
+-                throw ioError("descriptor-clone-install")
+-            }
++            #if os(Linux)
++                guard try copyDescriptorNoReplace(
++                    sourceDescriptor: sourceDescriptor,
++                    sourceIdentity: sourceIdentity,
++                    destinationParent: destinationParent,
++                    destinationName: destinationName
++                ) else { return nil }
++            #else
++                if fclonefileat(sourceDescriptor, destinationParent.descriptor.rawValue, destinationName, 0) != 0 {
++                    if errno == EEXIST { return nil }
++                    throw ioError("descriptor-clone-install")
++                }
++            #endif
+ 
+             guard let installed = try openRegularFile(parent: destinationParent, name: destinationName) else {
+@@ -700,11 +796,26 @@ enum DurableArtifactSecureIO {
+         secondName: String
+     ) throws {
+-        guard renameatx_np(
+-            firstParent.descriptor.rawValue,
+-            firstName,
+-            secondParent.descriptor.rawValue,
+-            secondName,
+-            UInt32(RENAME_SWAP)
+-        ) == 0 else { throw ioError("rename-swap") }
++        #if os(Linux)
++            let result = firstName.withCString { firstPointer in
++                secondName.withCString { secondPointer in
++                    durableArtifactLinuxRenameAt2(
++                        firstParent.descriptor.rawValue,
++                        firstPointer,
++                        secondParent.descriptor.rawValue,
++                        secondPointer,
++                        2
++                    )
++                }
++            }
++        #else
++            let result = renameatx_np(
++                firstParent.descriptor.rawValue,
++                firstName,
++                secondParent.descriptor.rawValue,
++                secondName,
++                UInt32(RENAME_SWAP)
++            )
++        #endif
++        guard result == 0 else { throw ioError("rename-swap") }
+     }
+ 
+@@ -921,5 +1032,10 @@ enum DurableArtifactSecureIO {
+         while let entry = readdir(stream) {
+             let name = withUnsafePointer(to: &entry.pointee.d_name) {
+-                $0.withMemoryRebound(to: CChar.self, capacity: Int(entry.pointee.d_namlen) + 1) {
++                #if os(Linux)
++                    let capacity = MemoryLayout.size(ofValue: entry.pointee.d_name)
++                #else
++                    let capacity = Int(entry.pointee.d_namlen) + 1
++                #endif
++                return $0.withMemoryRebound(to: CChar.self, capacity: capacity) {
+                     String(cString: $0)
+                 }
+@@ -933,6 +1049,11 @@ enum DurableArtifactSecureIO {
+ 
+     static func availableBytes(_ directory: DurableArtifactDirectory) throws -> UInt64 {
++#if os(Linux)
++        var status = statvfs()
++        guard fstatvfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatvfs") }
++#else
+         var status = statfs()
+         guard fstatfs(directory.descriptor.rawValue, &status) == 0 else { throw ioError("fstatfs") }
++#endif
+         guard status.f_bavail >= 0, status.f_bsize > 0 else { return 0 }
+         let blocks = UInt64(status.f_bavail)
+diff --git a/Sources/RepoPrompt/Infrastructure/Process/CLI/CLISymlinkManager.swift b/Sources/RepoPrompt/Infrastructure/Process/CLI/CLISymlinkManager.swift
+index a3a4c6ec..83371fb7 100644
+--- a/Sources/RepoPrompt/Infrastructure/Process/CLI/CLISymlinkManager.swift
++++ b/Sources/RepoPrompt/Infrastructure/Process/CLI/CLISymlinkManager.swift
+@@ -4,4 +4,41 @@ import OSLog
+ import RepoPromptShared
+ 
++#if os(Linux)
++    @_silgen_name("renameat2")
++    private func repoPromptCLIRenameAt2(
++        _ oldDirectory: Int32,
++        _ oldPath: UnsafePointer<CChar>,
++        _ newDirectory: Int32,
++        _ newPath: UnsafePointer<CChar>,
++        _ flags: UInt32
++    ) -> Int32
++#endif
++
++@inline(__always)
++private func repoPromptCLIRenameNoReplace(_ oldPath: String, _ newPath: String) -> Int32 {
++#if os(Linux)
++    oldPath.withCString { oldPointer in
++        newPath.withCString { newPointer in
++            repoPromptCLIRenameAt2(-100, oldPointer, -100, newPointer, 1)
++        }
++    }
++#else
++    renamex_np(oldPath, newPath, UInt32(RENAME_EXCL))
++#endif
++}
++
++@inline(__always)
++private func repoPromptCLIRenameExchange(_ oldPath: String, _ newPath: String) -> Int32 {
++#if os(Linux)
++    oldPath.withCString { oldPointer in
++        newPath.withCString { newPointer in
++            repoPromptCLIRenameAt2(-100, oldPointer, -100, newPointer, 2)
++        }
++    }
++#else
++    renamex_np(oldPath, newPath, UInt32(RENAME_SWAP))
++#endif
++}
++
+ /// Maintains the flavor-specific CE user-space link. The link is repaired only
+ /// when its existing destination is on the explicit CE managed allowlist.
+@@ -142,10 +179,10 @@ enum CLISymlinkManagerUserSpace {
+             switch classification {
+             case .missing:
+-                if renamex_np(temporaryURL.path, destinationURL.path, UInt32(RENAME_EXCL)) == 0 {
++                if repoPromptCLIRenameNoReplace(temporaryURL.path, destinationURL.path) == 0 {
+                     return true
+                 }
+                 if errno == EEXIST || errno == ENOENT { continue }
+             case .managedCurrent, .managedStale:
+-                if renamex_np(temporaryURL.path, destinationURL.path, UInt32(RENAME_SWAP)) != 0 {
++                if repoPromptCLIRenameExchange(temporaryURL.path, destinationURL.path) != 0 {
+                     if errno == ENOENT { continue }
+                     break
+@@ -158,5 +195,5 @@ enum CLISymlinkManagerUserSpace {
+                 )
+                 guard displaced != .unmanaged else {
+-                    if renamex_np(temporaryURL.path, destinationURL.path, UInt32(RENAME_SWAP)) == 0 {
++                    if repoPromptCLIRenameExchange(temporaryURL.path, destinationURL.path) == 0 {
+                         try? fileManager.removeItem(at: temporaryURL)
+                     } else {
+diff --git a/Sources/RepoPrompt/Infrastructure/Process/CLIEnvironmentCache.swift b/Sources/RepoPrompt/Infrastructure/Process/CLIEnvironmentCache.swift
+index b2345a7f..bed7c046 100644
+--- a/Sources/RepoPrompt/Infrastructure/Process/CLIEnvironmentCache.swift
++++ b/Sources/RepoPrompt/Infrastructure/Process/CLIEnvironmentCache.swift
+@@ -212,5 +212,5 @@ actor CLIEnvironmentCache {
+             if terminationGroup.wait(timeout: killDeadline) == .timedOut {
+                 log("Login shell did not exit after SIGTERM; sending SIGKILL", enabled: enableLogging)
+-                kill(process.processIdentifier, SIGKILL)
++                Darwin.kill(process.processIdentifier, SIGKILL)
+                 terminationGroup.wait()
+             }
+diff --git a/Sources/RepoPrompt/Infrastructure/Process/CommandPathResolver.swift b/Sources/RepoPrompt/Infrastructure/Process/CommandPathResolver.swift
+index 82b149ee..54ebdde8 100644
+--- a/Sources/RepoPrompt/Infrastructure/Process/CommandPathResolver.swift
++++ b/Sources/RepoPrompt/Infrastructure/Process/CommandPathResolver.swift
+@@ -380,5 +380,5 @@ enum CommandPathResolver {
+             }
+             if terminationGroup.wait(timeout: .now() + shellLookupTerminationGraceInterval) == .timedOut {
+-                kill(process.processIdentifier, SIGKILL)
++                Darwin.kill(process.processIdentifier, SIGKILL)
+                 terminationGroup.wait()
+             }
+diff --git a/Sources/RepoPrompt/Infrastructure/Process/FileHandleChunkChannel.swift b/Sources/RepoPrompt/Infrastructure/Process/FileHandleChunkChannel.swift
+index 4ae386fd..81a86c10 100644
+--- a/Sources/RepoPrompt/Infrastructure/Process/FileHandleChunkChannel.swift
++++ b/Sources/RepoPrompt/Infrastructure/Process/FileHandleChunkChannel.swift
+@@ -18,5 +18,5 @@ final class FileHandleChunkChannel: @unchecked Sendable {
+     let stream: AsyncStream<Data>
+     private let continuation: AsyncStream<Data>.Continuation
+-    private var lock = os_unfair_lock()
++    private let lock = NSLock()
+ 
+     init(bufferingPolicy: AsyncStream<Data>.Continuation.BufferingPolicy = .unbounded) {
+@@ -33,14 +33,14 @@ final class FileHandleChunkChannel: @unchecked Sendable {
+     /// Enqueue a data chunk. Safe to call from any thread (including `readabilityHandler` dispatch queues).
+     func yield(_ data: Data) {
+-        os_unfair_lock_lock(&lock)
++        lock.lock()
+         _ = continuation.yield(data)
+-        os_unfair_lock_unlock(&lock)
++        lock.unlock()
+     }
+ 
+     /// Signal that no more chunks will be produced (e.g. EOF or shutdown).
+     func finish() {
+-        os_unfair_lock_lock(&lock)
++        lock.lock()
+         continuation.finish()
+-        os_unfair_lock_unlock(&lock)
++        lock.unlock()
+     }
+ }
+diff --git a/Sources/RepoPrompt/Infrastructure/Process/ProcessTermination.swift b/Sources/RepoPrompt/Infrastructure/Process/ProcessTermination.swift
+index 7d99cfde..a84b98a2 100644
+--- a/Sources/RepoPrompt/Infrastructure/Process/ProcessTermination.swift
++++ b/Sources/RepoPrompt/Infrastructure/Process/ProcessTermination.swift
+@@ -61,4 +61,9 @@ enum ProcessTerminationError: Error, Equatable, LocalizedError {
+ /// `waitpid` owner for each PID.
+ private final class ChildStatusReaperRegistry: @unchecked Sendable {
++#if os(Linux)
++    private typealias ProcessObservationSource = any DispatchSourceTimer
++#else
++    private typealias ProcessObservationSource = any DispatchSourceProcess
++#endif
+     static let shared = ChildStatusReaperRegistry()
+ 
+@@ -77,5 +82,5 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
+     private final class Entry {
+         let token: UUID
+-        let source: any DispatchSourceProcess
++        let source: ProcessObservationSource
+         let fallbackProbeTimer: any DispatchSourceTimer
+         let beforeReap: @Sendable () -> Void
+@@ -84,5 +89,5 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
+         init(
+             token: UUID,
+-            source: any DispatchSourceProcess,
++            source: ProcessObservationSource,
+             fallbackProbeTimer: any DispatchSourceTimer,
+             beforeReap: @escaping @Sendable () -> Void,
+@@ -124,9 +129,19 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
+ 
+             let token = UUID()
+-            let source = DispatchSource.makeProcessSource(
+-                identifier: pid,
+-                eventMask: .exit,
+-                queue: queue
+-            )
++            let source: ProcessObservationSource
++            #if os(Linux)
++                // libdispatch on Linux does not expose a process source. A
++                // short-lived timer provides the same event-driven seam while
++                // the existing waitid/waitpid probe remains authoritative.
++                let timer = DispatchSource.makeTimerSource(queue: queue)
++                timer.schedule(deadline: .now(), repeating: .milliseconds(100), leeway: .milliseconds(25))
++                source = timer
++            #else
++                source = DispatchSource.makeProcessSource(
++                    identifier: pid,
++                    eventMask: .exit,
++                    queue: queue
++                )
++            #endif
+             let fallbackProbeTimer = DispatchSource.makeTimerSource(queue: queue)
+             let entry = Entry(
+@@ -177,5 +192,5 @@ private final class ChildStatusReaperRegistry: @unchecked Sendable {
+         while true {
+             var info = siginfo_t()
+-            let probeResult = Darwin.waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
++            let probeResult = Darwin.waitid(Darwin.P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+             if probeResult == 0 {
+                 guard info.si_pid == pid else { return }
+@@ -383,5 +398,5 @@ enum ProcessTermination {
+             }
+         }
+-        if kill(pid, signal) == 0 { return true }
++        if Darwin.kill(pid, signal) == 0 { return true }
+         if errno != ESRCH {
+             let message = String(cString: strerror(errno))
+@@ -544,8 +559,8 @@ enum ProcessTermination {
+         while true {
+             var info = siginfo_t()
+-            let result = Darwin.waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
++            let result = Darwin.waitid(Darwin.P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+             if result == 0 {
+                 guard info.si_pid == pid else { return false }
+-                switch info.si_code {
++                switch Int(info.si_code) {
+                 case CLD_EXITED, CLD_KILLED, CLD_DUMPED:
+                     return true
+diff --git a/Sources/RepoPrompt/Infrastructure/Security/RuntimeCodeSigningDetector.swift b/Sources/RepoPrompt/Infrastructure/Security/RuntimeCodeSigningDetector.swift
+index 5c51c1db..f629ea02 100644
+--- a/Sources/RepoPrompt/Infrastructure/Security/RuntimeCodeSigningDetector.swift
++++ b/Sources/RepoPrompt/Infrastructure/Security/RuntimeCodeSigningDetector.swift
+@@ -39,4 +39,8 @@ enum RuntimeCodeSigningDetector {
+         localSigningExpectation: RuntimeLocalSigningExpectation? = nil
+     ) -> RuntimeCodeSigningInfo {
++        #if os(Linux)
++            _ = localSigningExpectation
++            return invalidInfo(.codeObjectUnavailable)
++        #else
+         var code: SecCode?
+         let selfStatus = SecCodeCopySelf([], &code)
+@@ -114,6 +118,8 @@ enum RuntimeCodeSigningDetector {
+             validationResult: .valid(domains: validatedDomains)
+         )
++        #endif
+     }
+ 
++    #if !os(Linux)
+     private static func requirement(from source: String) -> SecRequirement? {
+         var requirement: SecRequirement?
+@@ -140,4 +146,5 @@ enum RuntimeCodeSigningDetector {
+         return trimmed.isEmpty ? nil : trimmed
+     }
++    #endif
+ 
+     private static func invalidInfo(_ category: RuntimeCodeSigningFailureCategory) -> RuntimeCodeSigningInfo {
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Agent/TimeoutCountdownView.swift b/Sources/RepoPrompt/Infrastructure/UI/Agent/TimeoutCountdownView.swift
+index f74f4544..0a5c39d1 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Agent/TimeoutCountdownView.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Agent/TimeoutCountdownView.swift
+@@ -22,5 +22,7 @@ struct TimeoutCountdownView: View {
+             updateRemaining()
+             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+-                updateRemaining()
++                Task { @MainActor in
++                    updateRemaining()
++                }
+             }
+         }
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Components/CheckboxView.swift b/Sources/RepoPrompt/Infrastructure/UI/Components/CheckboxView.swift
+index 7f530a0f..d0d7ec4a 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Components/CheckboxView.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Components/CheckboxView.swift
+@@ -7,6 +7,8 @@ struct CheckboxView: View {
+ 
+     /// Precomputed shapes
+-    private let backgroundShape = RoundedRectangle(cornerRadius: 4)
+-        .fill(Color.secondary.opacity(0.2))
++    private var backgroundShape: some View {
++        RoundedRectangle(cornerRadius: 4)
++            .fill(Color.secondary.opacity(0.2))
++    }
+     /*
+      private static let borderShape = RoundedRectangle(cornerRadius: 4)
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Components/ContinuousMouseTrackingView.swift b/Sources/RepoPrompt/Infrastructure/UI/Components/ContinuousMouseTrackingView.swift
+index 431e5170..782d7efb 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Components/ContinuousMouseTrackingView.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Components/ContinuousMouseTrackingView.swift
+@@ -8,5 +8,5 @@ struct ContinuousMouseTrackingView: NSViewRepresentable {
+ 
+     func makeNSView(context: Context) -> MouseTrackingNSView {
+-        let view = MouseTrackingNSView()
++        let view = MouseTrackingNSView(frame: .zero)
+         view.onMouseMove = onMouseMove
+         view.onMouseEnter = onMouseEnter
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Components/ScrollOffsetReader.swift b/Sources/RepoPrompt/Infrastructure/UI/Components/ScrollOffsetReader.swift
+index 169ad70e..56a397e8 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Components/ScrollOffsetReader.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Components/ScrollOffsetReader.swift
+@@ -8,4 +8,5 @@ import SwiftUI
+ /// SwiftUI re-entrancy issues during view construction. Multiple rapid scroll
+ /// events are coalesced, with only the latest offset being reported.
++@MainActor
+ final class ScrollObserverView: NSView {
+     var onScroll: ((CGPoint) -> Void)?
+@@ -32,5 +33,7 @@ final class ScrollObserverView: NSView {
+ 
+     deinit {
+-        teardownObserver()
++        if let obs = observer {
++            NotificationCenter.default.removeObserver(obs)
++        }
+     }
+ 
+@@ -47,5 +50,8 @@ final class ScrollObserverView: NSView {
+         ) { [weak self] note in
+             guard let clip = note.object as? NSClipView else { return }
+-            self?.enqueueCallback(with: clip.bounds.origin)
++            Task { @MainActor [weak self, weak clip] in
++                guard let clip else { return }
++                self?.enqueueCallback(with: clip.bounds.origin)
++            }
+         }
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Components/StableMenuButton.swift b/Sources/RepoPrompt/Infrastructure/UI/Components/StableMenuButton.swift
+index fa6d2163..e7fc22b3 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Components/StableMenuButton.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Components/StableMenuButton.swift
+@@ -133,4 +133,5 @@ struct StableMenuItem {
+     }
+ 
++    @MainActor
+     fileprivate func makeMenuItem(fontPreset: FontScalePreset = .current) -> NSMenuItem {
+         switch kind {
+@@ -144,5 +145,10 @@ struct StableMenuItem {
+             return item
+         case let .action(action):
+-            let item = NSMenuItem(title: title, action: #selector(StableMenuActionBox.invoke), keyEquivalent: "")
++            #if os(Linux)
++                let selector = Selector("invoke")
++            #else
++                let selector = #selector(StableMenuActionBox.invoke)
++            #endif
++            let item = NSMenuItem(title: title, action: selector, keyEquivalent: "")
+             let actionBox = StableMenuActionBox(action: action)
+             item.target = actionBox
+@@ -164,4 +170,5 @@ struct StableMenuItem {
+     }
+ 
++    @MainActor
+     private func configureImage(on item: NSMenuItem) {
+         guard let imageSystemName,
+@@ -181,4 +188,5 @@ struct StableMenuItem {
+     }
+ 
++    @MainActor
+     private func configureTitle(on item: NSMenuItem, fontPreset: FontScalePreset) {
+         var attributes: [NSAttributedString.Key: Any] = [
+@@ -193,4 +201,5 @@ struct StableMenuItem {
+ 
+ private extension NSMenu {
++    @MainActor
+     static func stableMenu(from items: [StableMenuItem], fontPreset: FontScalePreset = .current) -> NSMenu {
+         let menu = NSMenu()
+@@ -232,9 +241,23 @@ private final class StableMenuActionBox: NSObject {
+     init(action: @escaping () -> Void) {
+         self.action = action
++        #if os(Linux)
++            super.init()
++            _omniRegisterSelectorAction(Selector("invoke")) { [weak self] _ in
++                self?.invoke()
++            }
++        #else
++            super.init()
++        #endif
+     }
+ 
++    #if os(Linux)
++    func invoke() {
++        action()
++    }
++    #else
+     @objc func invoke() {
+         action()
+     }
++    #endif
+ }
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Components/TooltipBubble.swift b/Sources/RepoPrompt/Infrastructure/UI/Components/TooltipBubble.swift
+index 3c555d63..d52b1fcb 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Components/TooltipBubble.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Components/TooltipBubble.swift
+@@ -12,4 +12,11 @@ import Foundation
+ import SwiftUI
+ 
++#if os(Linux)
++    import OmniUICore
++    typealias RepoPromptTooltipAttributedString = OmniUICore.AttributedString
++#else
++    typealias RepoPromptTooltipAttributedString = AttributedString
++#endif
++
+ // ──────────────────────────────────
+ // MARK: - Bubble
+@@ -24,5 +31,5 @@ struct TooltipBubble: View {
+ 
+     var body: some View {
+-        Text(content.attributedText ?? AttributedString(content.text))
++        Text(content.attributedText ?? RepoPromptTooltipAttributedString(content.text))
+             .font(preset.captionFont) // was .caption
+             .multilineTextAlignment(.leading)
+@@ -49,5 +56,5 @@ enum TooltipPlacement { case top, bottom, left, right, topLeft, topRight, bottom
+ struct TooltipContent {
+     let text: String
+-    let attributedText: AttributedString?
++    let attributedText: RepoPromptTooltipAttributedString?
+ 
+     init(_ text: String) {
+@@ -56,5 +63,5 @@ struct TooltipContent {
+     }
+ 
+-    init(attributedText: AttributedString, plainText: String) {
++    init(attributedText: RepoPromptTooltipAttributedString, plainText: String) {
+         text = plainText
+         self.attributedText = attributedText
+@@ -263,5 +270,5 @@ extension View {
+     /// Adds a pure-SwiftUI hover tooltip with attributed text for small emphasis.
+     func hoverTooltip(
+-        _ attributedText: AttributedString?,
++        _ attributedText: RepoPromptTooltipAttributedString?,
+         plainText: String,
+         _ placement: TooltipPlacement = .top
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Markdown/BareURLLinkifier.swift b/Sources/RepoPrompt/Infrastructure/UI/Markdown/BareURLLinkifier.swift
+index b2530b8c..e7e805c1 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Markdown/BareURLLinkifier.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Markdown/BareURLLinkifier.swift
+@@ -16,5 +16,7 @@ enum BareURLLinkificationPolicy: Equatable {
+ 
+ enum BareURLLinkifier {
++#if !os(Linux)
+     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
++#endif
+ 
+     static func containsHTTPHTTPSURLSignal(in text: String) -> Bool {
+@@ -47,4 +49,10 @@ enum BareURLLinkifier {
+     ) {
+         guard policy.isEnabled, attributedString.length > 0 else { return }
++#if os(Linux)
++        // NSDataDetector is part of Apple's data-detection framework and has
++        // no Foundation implementation on Linux. Keep this opt-in surface a
++        // no-op until a platform-neutral detector is available.
++        return
++#else
+         guard let detector = linkDetector else { return }
+ 
+@@ -64,4 +72,5 @@ enum BareURLLinkifier {
+             attributedString.addRepoPromptBareURLLink(candidate.url, range: candidate.range)
+         }
++#endif
+     }
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Markdown/CodeHighlighter.swift b/Sources/RepoPrompt/Infrastructure/UI/Markdown/CodeHighlighter.swift
+index 54547693..d9fdc2b6 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Markdown/CodeHighlighter.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Markdown/CodeHighlighter.swift
+@@ -292,5 +292,5 @@ enum CodeHighlighter {
+         in code: String,
+         range: NSRange,
+-        apply: (NSRange) -> Void
++        apply: @escaping (NSRange) -> Void
+     ) {
+         var count = 0
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownCompiler.swift b/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownCompiler.swift
+index c6bd0bf7..2df58d88 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownCompiler.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownCompiler.swift
+@@ -56,5 +56,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func defaultVisit(_ markup: any Markdown.Markup) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         for child in markup.children {
+             result.append(visit(child))
+@@ -107,5 +107,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitParagraph(_ paragraph: Markdown.Paragraph) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         for child in paragraph.children {
+             result.append(visit(child))
+@@ -124,5 +124,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitEmphasis(_ emphasis: Markdown.Emphasis) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         for child in emphasis.children {
+             result.append(visit(child))
+@@ -137,5 +137,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitStrong(_ strong: Markdown.Strong) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         for child in strong.children {
+             result.append(visit(child))
+@@ -238,5 +238,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+         // ⓺  Final result
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         if shouldInsertLeadingCodeBlockSpacer(before: codeBlock) {
+             result.append(leadingSpacer)
+@@ -257,5 +257,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitLink(_ link: Markdown.Link) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         for child in link.children {
+             result.append(visit(child))
+@@ -280,5 +280,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitBlockQuote(_ blockQuote: Markdown.BlockQuote) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         let originalFontSize = fontSize
+         // self.fontSize *= 0.9 // Optionally slightly smaller font for quotes
+@@ -326,5 +326,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitHeading(_ heading: Markdown.Heading) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         for child in heading.children {
+             result.append(visit(child))
+@@ -367,5 +367,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitListItem(_ listItem: Markdown.ListItem) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+ 
+         // Render children
+@@ -407,5 +407,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitOrderedList(_ orderedList: Markdown.OrderedList) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+ 
+         let bodyFont = NSFont.systemFont(ofSize: fontSize, weight: .regular).rounded()
+@@ -474,5 +474,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+ 
+     mutating func visitUnorderedList(_ unorderedList: Markdown.UnorderedList) -> NSAttributedString {
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+ 
+         let font = NSFont.systemFont(ofSize: fontSize, weight: .regular).rounded()
+@@ -594,5 +594,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+         }
+ 
+-        guard !rows.isEmpty else { return NSAttributedString() }
++        guard !rows.isEmpty else { return NSAttributedString(string: "") }
+         removeCanonicalSeparatorRows(from: &rows, headerRowCount: &headerRowCount)
+         if shouldUsePlainTableFallback(rows) {
+@@ -619,5 +619,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+             .foregroundColor: NSColor(forceTextColor ?? Color.primary)
+         ]
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         if sourceTable.hasPredecessor {
+             result.append(NSAttributedString(string: "\n", attributes: bodyAttributes))
+@@ -672,7 +672,7 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+     ) -> NSAttributedString {
+         let columnCount = rows.map(\.count).max() ?? 0
+-        guard columnCount > 0 else { return NSAttributedString() }
++        guard columnCount > 0 else { return NSAttributedString(string: "") }
+ 
+-        let result = NSMutableAttributedString()
++        let result = NSMutableAttributedString(string: "")
+         let textTable = NSTextTable()
+         textTable.numberOfColumns = columnCount
+@@ -709,5 +709,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+                 let cell = columnIndex < row.count
+                     ? row[columnIndex]
+-                    : NSAttributedString()
++                    : NSAttributedString(string: "")
+                 result.append(
+                     tableCellAttributedString(
+@@ -823,5 +823,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+         // This is not called directly by visitTable in the current structure.
+         // visitTable processes rows and cells internally.
+-        NSAttributedString()
++        NSAttributedString(string: "")
+     }
+ 
+@@ -862,5 +862,5 @@ struct EnhancedMarkdownCompiler: Markdown.MarkupVisitor {
+         }
+         guard start > 0 || end < text.length else { return attributed }
+-        guard end > start else { return NSAttributedString() }
++        guard end > start else { return NSAttributedString(string: "") }
+         return attributed.attributedSubstring(from: NSRange(location: start, length: end - start))
+     }
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownView.swift b/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownView.swift
+index 6d07b0e3..6857d4d6 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownView.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/Markdown/EnhancedMarkdownView.swift
+@@ -357,4 +357,5 @@ final class CodeBlockTextView: NSTextView {
+ // MARK: - AttributedTextView with Custom Drawing ----------------------
+ 
++@MainActor
+ final class MarkdownTextViewCoordinator: NSObject, NSTextViewDelegate {
+     var opener: MarkdownFileLinkOpener?
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionOverlayController.swift b/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionOverlayController.swift
+index d5d00032..e7799ed4 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionOverlayController.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionOverlayController.swift
+@@ -415,4 +415,5 @@ extension MentionOverlayController {
+     /// via `NSHostingView`, rendered on top of an `NSVisualEffectView` for the
+     /// system vibrancy / popover material.
++    @MainActor
+     final class SuggestionWindow: NSWindow {
+         weak var parentTextView: MentionTextView?
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionTextView.swift b/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionTextView.swift
+index c48bcf3e..d4890801 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionTextView.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/TextField/MentionTextView.swift
+@@ -329,6 +329,7 @@ final class MentionTextView: NSTextView {
+         // When there's a selection, let the normal delete behavior handle it.
+         // We just need to notify about any tokens that will be removed.
+-        if selectedRange.length > 0 {
+-            notifyTokensInRange(selectedRange, delegate: delegate)
++        let selection = selectedRange()
++        if selection.length > 0 {
++            notifyTokensInRange(selection, delegate: delegate)
+             return false // Let super handle the actual deletion
+         }
+@@ -336,6 +337,6 @@ final class MentionTextView: NSTextView {
+         // Single-character delete: determine the character index to inspect.
+         let indexToInspect: Int = isForwardDelete
+-            ? selectedRange.location
+-            : max(selectedRange.location - 1, 0)
++            ? selection.location
++            : max(selection.location - 1, 0)
+ 
+         // Ensure index is within bounds
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/TextField/ResizableTextField.swift b/Sources/RepoPrompt/Infrastructure/UI/TextField/ResizableTextField.swift
+index 4875bba2..b8960a67 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/TextField/ResizableTextField.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/TextField/ResizableTextField.swift
+@@ -174,4 +174,16 @@ struct ResizableTextFieldFeatures {
+ }
+ 
++private enum ResizableTextFieldCommandSelectors {
++    #if os(Linux)
++        static let insertNewline = Selector("insertNewline:")
++        static let insertLineBreak = Selector("insertLineBreak:")
++        static let paste = Selector("paste:")
++    #else
++        static let insertNewline = #selector(NSResponder.insertNewline(_:))
++        static let insertLineBreak = #selector(NSResponder.insertLineBreak(_:))
++        static let paste = #selector(NSText.paste(_:))
++    #endif
++}
++
+ struct ResizableTextField: View {
+     @Binding var text: String
+@@ -480,5 +492,5 @@ struct CustomTextField: NSViewRepresentable {
+                 return true
+             }
+-            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
++            if commandSelector == ResizableTextFieldCommandSelectors.insertNewline {
+                 // Use the *current* event to read modifier flags (more reliable)
+                 let flags = textView.window?.currentEvent?.modifierFlags ?? []
+@@ -491,6 +503,6 @@ struct CustomTextField: NSViewRepresentable {
+             }
+             // Some keyboards/IMEs use insertLineBreak for Shift+Return; let it fall through to newline.
+-            if commandSelector == #selector(NSResponder.insertLineBreak(_:)) { return false }
+-            if commandSelector == #selector(NSText.paste(_:)) {
++            if commandSelector == ResizableTextFieldCommandSelectors.insertLineBreak { return false }
++            if commandSelector == ResizableTextFieldCommandSelectors.paste {
+                 if let imageAwareTextView = textView as? ImageAwareTextView {
+                     return imageAwareTextView.imagePasteHandler?(NSPasteboard.general) == true
+diff --git a/Sources/RepoPrompt/Infrastructure/UI/TextField/TextFieldMentionHelpers.swift b/Sources/RepoPrompt/Infrastructure/UI/TextField/TextFieldMentionHelpers.swift
+index 204ccede..cdcac38e 100644
+--- a/Sources/RepoPrompt/Infrastructure/UI/TextField/TextFieldMentionHelpers.swift
++++ b/Sources/RepoPrompt/Infrastructure/UI/TextField/TextFieldMentionHelpers.swift
+@@ -2,4 +2,20 @@ import AppKit
+ import Foundation
+ 
++private enum TextFieldCommandSelectors {
++    #if os(Linux)
++        static let moveUp = Selector("moveUp:")
++        static let moveDown = Selector("moveDown:")
++        static let cancelOperation = Selector("cancelOperation:")
++        static let insertTab = Selector("insertTab:")
++        static let insertNewline = Selector("insertNewline:")
++    #else
++        static let moveUp = #selector(NSResponder.moveUp(_:))
++        static let moveDown = #selector(NSResponder.moveDown(_:))
++        static let cancelOperation = #selector(NSResponder.cancelOperation(_:))
++        static let insertTab = #selector(NSResponder.insertTab(_:))
++        static let insertNewline = #selector(NSResponder.insertNewline(_:))
++    #endif
++}
++
+ @MainActor
+ final class FileTagMentionHelper {
+@@ -119,5 +135,5 @@ final class FileTagMentionHelper {
+         guard enabled, triggerRange != nil else { return false }
+ 
+-        if commandSelector == #selector(NSResponder.moveUp(_:)) {
++        if commandSelector == TextFieldCommandSelectors.moveUp {
+             guard !suggestions.isEmpty else { return false }
+             highlightedIndex = (highlightedIndex - 1 + suggestions.count) % suggestions.count
+@@ -125,5 +141,5 @@ final class FileTagMentionHelper {
+             return true
+         }
+-        if commandSelector == #selector(NSResponder.moveDown(_:)) {
++        if commandSelector == TextFieldCommandSelectors.moveDown {
+             guard !suggestions.isEmpty else { return false }
+             highlightedIndex = (highlightedIndex + 1) % suggestions.count
+@@ -131,10 +147,10 @@ final class FileTagMentionHelper {
+             return true
+         }
+-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
++        if commandSelector == TextFieldCommandSelectors.cancelOperation {
+             dismiss()
+             return true
+         }
+-        if commandSelector == #selector(NSResponder.insertTab(_:)) ||
+-            commandSelector == #selector(NSResponder.insertNewline(_:))
++        if commandSelector == TextFieldCommandSelectors.insertTab ||
++            commandSelector == TextFieldCommandSelectors.insertNewline
+         {
+             guard !suggestions.isEmpty else {
+@@ -479,5 +495,5 @@ final class SlashSkillMentionHelper {
+         guard enabled, triggerRange != nil else { return false }
+ 
+-        if commandSelector == #selector(NSResponder.moveUp(_:)) {
++        if commandSelector == TextFieldCommandSelectors.moveUp {
+             guard !suggestions.isEmpty else { return false }
+             highlightedIndex = (highlightedIndex - 1 + suggestions.count) % suggestions.count
+@@ -485,5 +501,5 @@ final class SlashSkillMentionHelper {
+             return true
+         }
+-        if commandSelector == #selector(NSResponder.moveDown(_:)) {
++        if commandSelector == TextFieldCommandSelectors.moveDown {
+             guard !suggestions.isEmpty else { return false }
+             highlightedIndex = (highlightedIndex + 1) % suggestions.count
+@@ -491,10 +507,10 @@ final class SlashSkillMentionHelper {
+             return true
+         }
+-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
++        if commandSelector == TextFieldCommandSelectors.cancelOperation {
+             dismiss()
+             return true
+         }
+-        if commandSelector == #selector(NSResponder.insertTab(_:)) ||
+-            commandSelector == #selector(NSResponder.insertNewline(_:))
++        if commandSelector == TextFieldCommandSelectors.insertTab ||
++            commandSelector == TextFieldCommandSelectors.insertNewline
+         {
+             guard !suggestions.isEmpty else {
+diff --git a/Sources/RepoPrompt/Infrastructure/VCS/GitProcessSpawnDiagnostics.swift b/Sources/RepoPrompt/Infrastructure/VCS/GitProcessSpawnDiagnostics.swift
+index 41f45a52..4a3192e8 100644
+--- a/Sources/RepoPrompt/Infrastructure/VCS/GitProcessSpawnDiagnostics.swift
++++ b/Sources/RepoPrompt/Infrastructure/VCS/GitProcessSpawnDiagnostics.swift
+@@ -1,3 +1,7 @@
++#if os(Linux)
++import Foundation
++#else
+ import OSLog
++#endif
+ 
+ /// Privacy-safe spawn-attempt diagnostics for git children.
+@@ -14,4 +18,34 @@ import OSLog
+ /// paths, repository identifiers, environment, or stdin.
+ enum GitProcessSpawnDiagnostics {
++#if os(Linux)
++    /// OSSignposter is not available in the Linux OSLog implementation used by
++    /// the Adwaita build. Keep the call-site contract intact, but make spawn
++    /// diagnostics a zero-cost no-op there; the actual spawn result and timing
++    /// remain observable through the surrounding GitService diagnostics.
++    struct State {}
++
++    static func beginSpawnInterval(
++        family: GitProcessCommandFamily,
++        priority: GitProcessAdmissionPriority
++    ) -> State {
++        _ = family
++        _ = priority
++        return State()
++    }
++
++    static func endSpawnInterval(
++        _ state: State,
++        family: GitProcessCommandFamily,
++        priority: GitProcessAdmissionPriority,
++        spawnMicroseconds: Int,
++        success: Bool
++    ) {
++        _ = state
++        _ = family
++        _ = priority
++        _ = spawnMicroseconds
++        _ = success
++    }
++#else
+     private static let signposter = OSSignposter(subsystem: "com.repoprompt.git", category: "process-spawn")
+     private static let logger = Logger(subsystem: "com.repoprompt.git", category: "process-spawn")
+@@ -43,3 +77,4 @@ enum GitProcessSpawnDiagnostics {
+         )
+     }
++#endif
+ }
+diff --git a/Sources/RepoPrompt/Infrastructure/VCS/GitRawOutputSpool.swift b/Sources/RepoPrompt/Infrastructure/VCS/GitRawOutputSpool.swift
+index d39b6eca..be7f55e7 100644
+--- a/Sources/RepoPrompt/Infrastructure/VCS/GitRawOutputSpool.swift
++++ b/Sources/RepoPrompt/Infrastructure/VCS/GitRawOutputSpool.swift
+@@ -2,4 +2,7 @@ import CryptoKit
+ import Darwin
+ import Foundation
++#if os(Linux)
++import Glibc
++#endif
+ 
+ enum GitRawOutputSpoolError: Error, Equatable {
+@@ -264,8 +267,15 @@ final class GitRawOutputSpool: @unchecked Sendable {
+         policy: GitRawOutputSpoolResourcePolicy
+     ) throws {
++#if os(Linux)
++        var value = statvfs()
++        guard statvfs(directoryURL.path, &value) == 0 else {
++            throw GitRawOutputSpoolError.io(operation: "spool-statvfs", code: errno)
++        }
++#else
+         var value = statfs()
+         guard statfs(directoryURL.path, &value) == 0 else {
+             throw GitRawOutputSpoolError.io(operation: "spool-statfs", code: errno)
+         }
++#endif
+         guard value.f_bsize > 0, value.f_bavail >= 0 else {
+             throw GitRawOutputSpoolError.resourceAdmission
+diff --git a/Sources/RepoPrompt/Infrastructure/VCS/GitWorkspaceMetadataMonitor.swift b/Sources/RepoPrompt/Infrastructure/VCS/GitWorkspaceMetadataMonitor.swift
+index 80f2ed1d..d27eb018 100644
+--- a/Sources/RepoPrompt/Infrastructure/VCS/GitWorkspaceMetadataMonitor.swift
++++ b/Sources/RepoPrompt/Infrastructure/VCS/GitWorkspaceMetadataMonitor.swift
+@@ -1,4 +1,5 @@
+ import CoreFoundation
+ import CoreServices
++import Darwin
+ import Dispatch
+ import Foundation
+@@ -639,5 +640,9 @@ private final class GitMetadataFSEventSource: @unchecked Sendable {
+     private let lock = NSLock()
+     private var stream: FSEventStreamRef?
+-    private var directorySource: DispatchSourceFileSystemObject?
++    #if os(Linux)
++        private var directorySource: DispatchSourceFileSystemObject?
++    #else
++        private var directorySource: (any DispatchSourceFileSystemObject)?
++    #endif
+     private var selfPointer: UnsafeMutableRawPointer?
+     private var isCancelled = false
+@@ -658,7 +663,12 @@ private final class GitMetadataFSEventSource: @unchecked Sendable {
+                 throw GitWorkspaceMetadataMonitorError.unwatchablePath
+             }
++#if os(Linux)
++            let eventMask: DispatchSourceFileSystemEvent = [.write, .rename, .delete]
++#else
++            let eventMask: DispatchSourceFileSystemEvent = [.write, .rename, .delete, .attrib, .extend, .link, .revoke]
++#endif
+             let source = DispatchSource.makeFileSystemObjectSource(
+                 fileDescriptor: descriptor,
+-                eventMask: [.write, .rename, .delete, .attrib, .extend, .link, .revoke],
++                eventMask: eventMask,
+                 queue: queue
+             )
+@@ -666,7 +676,15 @@ private final class GitMetadataFSEventSource: @unchecked Sendable {
+                 guard let self, let source else { return }
+                 var kinds = target.eventKinds
+-                if !source.data.intersection([.rename, .delete, .revoke]).isEmpty {
++#if os(Linux)
++                // Linux's concrete dispatch file-system source does not expose
++                // event data. Treat any exact-file notification as a possible
++                // watch replacement so the caller refreshes conservatively.
++                kinds.insert(.monitorGap)
++#else
++                let gapEvents: DispatchSourceFileSystemEvent = [.rename, .delete, .revoke]
++                if !source.data.intersection(gapEvents).isEmpty {
+                     kinds.insert(.monitorGap)
+                 }
++#endif
+                 self.onEvent(kinds)
+             }
+diff --git a/Sources/RepoPrompt/Infrastructure/VCS/JJCommandRunner.swift b/Sources/RepoPrompt/Infrastructure/VCS/JJCommandRunner.swift
+index f03354b7..37de30ee 100644
+--- a/Sources/RepoPrompt/Infrastructure/VCS/JJCommandRunner.swift
++++ b/Sources/RepoPrompt/Infrastructure/VCS/JJCommandRunner.swift
+@@ -1,3 +1,4 @@
+ import CryptoKit
++import Darwin
+ import Foundation
+ 
+diff --git a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Indexing/DeltaReplayPreparationActor.swift b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Indexing/DeltaReplayPreparationActor.swift
+index 942b762a..eb08dab3 100644
+--- a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Indexing/DeltaReplayPreparationActor.swift
++++ b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Indexing/DeltaReplayPreparationActor.swift
+@@ -1,4 +1,6 @@
+ import Foundation
+-#if DEBUG || EDIT_FLOW_PERF
++#if os(Linux)
++    import OSLog
++#elseif DEBUG || EDIT_FLOW_PERF
+     import os
+ #endif
+diff --git a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Models/WorkspaceRootTargetSeedPlanManifest.swift b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Models/WorkspaceRootTargetSeedPlanManifest.swift
+index ce0ef5ba..5d3dec1e 100644
+--- a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Models/WorkspaceRootTargetSeedPlanManifest.swift
++++ b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/Models/WorkspaceRootTargetSeedPlanManifest.swift
+@@ -878,5 +878,5 @@ final class WorkspaceRootTargetSeedPlanManifestReader: @unchecked Sendable {
+             throw WorkspaceRootTargetSeedPlanManifestError.io(operation: "record-offset", code: errno)
+         }
+-        return offset
++        return Int64(offset)
+     }
+ 
+@@ -976,5 +976,6 @@ final class WorkspaceRootTargetSeedPlanManifestLookupReader: @unchecked Sendable
+         retainedLease = lease
+         _ = try WorkspaceRootTargetSeedPlanCodec.readHeaderFrame(from: descriptor)
+-        guard Darwin.lseek(descriptor, startingOffset, SEEK_SET) == startingOffset else {
++        let requestedOffset = off_t(startingOffset)
++        guard Darwin.lseek(descriptor, requestedOffset, SEEK_SET) == requestedOffset else {
+             throw WorkspaceRootTargetSeedPlanManifestError.io(operation: "lookup-seek", code: errno)
+         }
+diff --git a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceCodemapGitCapabilityService.swift b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceCodemapGitCapabilityService.swift
+index 3b9ebf9e..12b6138f 100644
+--- a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceCodemapGitCapabilityService.swift
++++ b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceCodemapGitCapabilityService.swift
+@@ -1643,5 +1643,5 @@ actor WorkspaceCodemapGitCapabilityService {
+ 
+     private func readBounded(descriptor: Int32, maximumByteCount: Int64) throws -> Data {
+-        guard lseek(descriptor, 0, SEEK_SET) >= 0 else {
++        guard Darwin.lseek(descriptor, 0, SEEK_SET) >= 0 else {
+             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+         }
+diff --git a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceRootUnloadTermination.swift b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceRootUnloadTermination.swift
+index 1815d9e1..d0d34490 100644
+--- a/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceRootUnloadTermination.swift
++++ b/Sources/RepoPrompt/Infrastructure/WorkspaceContext/WorkspaceRootUnloadTermination.swift
+@@ -1,4 +1,7 @@
+ import Foundation
+ import os
++#if os(Linux)
++    import Logging
++#endif
+ 
+ struct WorkspaceRootUnloadTerminationPolicy: @unchecked Sendable {
+@@ -121,19 +124,35 @@ enum WorkspaceRootUnloadBoundedWait {
+ 
+ enum WorkspaceRootUnloadDiagnosticsLog {
++    #if os(Linux)
++        private static let logger = Logging.Logger(label: "com.repoprompt.workspace.root-unload")
++    #else
+     private static let logger = Logger(
+         subsystem: "com.repoprompt.workspace",
+         category: "RootUnloadTermination"
+     )
++    #endif
+ 
+     static func record(_ diagnostics: WorkspaceRootUnloadTerminationDiagnostics) {
+         for report in diagnostics.publisherIngressReports where report.outcome == .forced || report.outcome == .superseded {
++            #if os(Linux)
++                logger.critical(
++                    "Publisher ingress termination root=\(report.rootID.uuidString) outcome=\(report.outcome.rawValue) graceNs=\(report.graceNanoseconds) accepted=\(report.acceptedServicePublicationSequence) applied=\(report.appliedServicePublicationSequence) gap=\(report.acceptedAppliedSequenceGap) queued=\(report.queuedPublicationCount) applying=\(report.applyingPublicationCount) waiters=\(report.waiterCount) oldestMs=\(report.oldestOutstandingPublicationAgeMilliseconds ?? 0)"
++                )
++            #else
+             logger.fault(
+                 "Publisher ingress termination root=\(report.rootID.uuidString, privacy: .public) outcome=\(report.outcome.rawValue, privacy: .public) graceNs=\(report.graceNanoseconds, privacy: .public) accepted=\(report.acceptedServicePublicationSequence, privacy: .public) applied=\(report.appliedServicePublicationSequence, privacy: .public) gap=\(report.acceptedAppliedSequenceGap, privacy: .public) queued=\(report.queuedPublicationCount, privacy: .public) applying=\(report.applyingPublicationCount, privacy: .public) waiters=\(report.waiterCount, privacy: .public) oldestMs=\(report.oldestOutstandingPublicationAgeMilliseconds ?? 0, privacy: .public)"
+             )
++            #endif
+         }
+         for report in diagnostics.watcherStopReports where report.outcome == .timedOut {
++            #if os(Linux)
++                logger.critical(
++                    "Watcher stop timed out root=\(report.rootID.uuidString) path=\(report.rootPath) graceNs=\(report.graceNanoseconds); caller continued without claiming synchronous FSEvents interruption"
++                )
++            #else
+             logger.fault(
+                 "Watcher stop timed out root=\(report.rootID.uuidString, privacy: .public) path=\(report.rootPath, privacy: .private(mask: .hash)) graceNs=\(report.graceNanoseconds, privacy: .public); caller continued without claiming synchronous FSEvents interruption"
+             )
++            #endif
+         }
+     }

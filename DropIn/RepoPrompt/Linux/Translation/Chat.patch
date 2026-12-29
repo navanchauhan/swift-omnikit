@@ -1,0 +1,11 @@
+diff --git a/Sources/RepoPrompt/Features/Chat/Views/ChatSharedComponents.swift b/Sources/RepoPrompt/Features/Chat/Views/ChatSharedComponents.swift
+index 3ef39fa2..3a148846 100644
+--- a/Sources/RepoPrompt/Features/Chat/Views/ChatSharedComponents.swift
++++ b/Sources/RepoPrompt/Features/Chat/Views/ChatSharedComponents.swift
+@@ -47,5 +47,5 @@ struct LoadingIndicatorWithStop: View {
+ private struct LayerBackedCancelSpinner: NSViewRepresentable {
+     func makeNSView(context _: Context) -> CancelSpinnerLayerView {
+-        let view = CancelSpinnerLayerView()
++        let view = CancelSpinnerLayerView(frame: .zero)
+         view.strokeColor = NSColor.controlAccentColor.cgColor
+         return view

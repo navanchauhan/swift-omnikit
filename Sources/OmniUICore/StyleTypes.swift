@@ -513,6 +513,8 @@ public struct Material: Hashable, Sendable, ShapeStyle {
     public static let regularMaterial = Material("regularMaterial")
     public static let ultraThinMaterial = Material("ultraThinMaterial")
     public static let thinMaterial = Material("thinMaterial")
+    public static let thickMaterial = Material("thickMaterial")
+    public static let ultraThickMaterial = Material("ultraThickMaterial")
 }
 
 public enum Visibility: Hashable, Sendable {

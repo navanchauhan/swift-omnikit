@@ -586,8 +586,10 @@ let package = Package(
             path: "Sources/UniformTypeIdentifiers",
             swiftSettings: commonSwiftSettings
         ),
+        .target(name: "CDarwinPOSIX"),
         .target(
             name: "OmniDarwin",
+            dependencies: [.target(name: "CDarwinPOSIX", condition: .when(platforms: [.linux]))],
             path: "Sources/OmniDarwin",
             swiftSettings: commonSwiftSettings
         ),
@@ -1051,7 +1053,8 @@ let package = Package(
             dependencies: [
                 "OmniUICore",
                 .product(name: "Testing", package: "swift-testing"),
-            ]
+            ],
+            swiftSettings: uiCompatibilitySwiftSettings
         ),
         .testTarget(
             name: "OmniWebKitTests",

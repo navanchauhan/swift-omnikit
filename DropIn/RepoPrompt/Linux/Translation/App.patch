@@ -1,0 +1,1138 @@
+diff --git a/Sources/RepoPrompt/App/AppDelegate.swift b/Sources/RepoPrompt/App/AppDelegate.swift
+index 4f7702b1..75aabd93 100644
+--- a/Sources/RepoPrompt/App/AppDelegate.swift
++++ b/Sources/RepoPrompt/App/AppDelegate.swift
+@@ -54,5 +54,5 @@ class AppDelegate: NSObject, ObservableObject, NSApplicationDelegate {
+     // MARK: - Init
+ 
+-    override init() {
++    required override init() {
+         appDelegateDebugLog("Appcounter \(AppDelegate.appCounter)")
+         AppDelegate.appCounter += 1
+diff --git a/Sources/RepoPrompt/App/Changelog.swift b/Sources/RepoPrompt/App/Changelog.swift
+index 8e754499..77d76d67 100644
+--- a/Sources/RepoPrompt/App/Changelog.swift
++++ b/Sources/RepoPrompt/App/Changelog.swift
+@@ -3950,188 +3950,142 @@ struct WelcomeView: View {
+     var body: some View {
+         VStack(alignment: .leading, spacing: 24) {
+-            // Header with icon and close button
+-            HStack {
+-                Image(systemName: "star.circle.fill")
+-                    .font(.system(size: 32))
+-                    .foregroundColor(.blue)
+-                    .symbolRenderingMode(.hierarchical)
+-
+-                Text("Welcome to Repo Prompt 1.0!")
+-                    .font(fontPreset.titleFont)
+-                    .fontWeight(.bold)
++            welcomeHeader
++            welcomeContent
++            welcomeFooter
++        }
++        .frame(width: fontPreset.scaledClamped(650, max: 820), height: fontPreset.scaledClamped(720, max: 860))
++        .background(Color(NSColor.windowBackgroundColor))
++    }
+ 
+-                Spacer()
++    private var welcomeHeader: some View {
++        HStack {
++            Image(systemName: "star.circle.fill")
++                .font(.system(size: 32))
++                .foregroundColor(.blue)
++                .symbolRenderingMode(.hierarchical)
++            Text("Welcome to Repo Prompt 1.0!")
++                .font(fontPreset.titleFont)
++                .fontWeight(.bold)
++            Spacer()
++            Button(action: closeWelcome) {
++                Image(systemName: "xmark.circle.fill")
++                    .font(.system(size: 24))
++                    .foregroundColor(.secondary)
++            }
++            .buttonStyle(PlainButtonStyle())
++        }
++        .padding()
++    }
+ 
+-                Button(action: {
+-                    isPresented = false
+-                    versionManager.markWelcomeAsShown()
+-                }) {
+-                    Image(systemName: "xmark.circle.fill")
+-                        .font(.system(size: 24))
+-                        .foregroundColor(.secondary)
++    private var welcomeContent: some View {
++        ScrollView {
++            VStack(spacing: 28) {
++                welcomeSection(title: "Thank you for your support!") {
++                    Text("If you've been using the beta for a while, thank you so much for engaging with the app and helping shape it into what it is today. While the beta is over, this is a new beginning for the app and this community.")
++                        .lineSpacing(4)
+                 }
+-                .buttonStyle(PlainButtonStyle())
+-            }
+-            .padding()
+-
+-            ScrollView {
+-                VStack(spacing: 28) {
+-                    // Thank you section
+-                    VStack(alignment: .leading, spacing: 16) {
+-                        Text("Thank you for your support!")
+-                            .font(fontPreset.headlineFont)
+-                            .fontWeight(.bold)
+-
+-                        Text("If you've been using the beta for a while, thank you so much for engaging with the app and helping shape it into what it is today. While the beta is over, this is a new beginning for the app and this community.")
+-                            .lineSpacing(4)
+-                    }
+-                    .padding()
+-                    .frame(maxWidth: .infinity, alignment: .leading)
+-                    .background(Color.secondary.opacity(0.15))
+-                    .cornerRadius(12)
+-                    .padding(.horizontal)
+-
+-                    // Migration note section
+-                    VStack(alignment: .leading, spacing: 16) {
+-                        Text("Important Migration Note")
+-                            .font(fontPreset.headlineFont)
+-                            .fontWeight(.bold)
+-
+-                        Text("By installing this version, the app has been upgraded to no longer use the sandbox. I have made some best efforts to migrate workspaces and prompts, but some data like API settings will need to be re-entered. This migration has happened to better serve you all, with eventual automated terminal commands, among other things.")
+-                            .lineSpacing(4)
+-                    }
+-                    .padding()
+-                    .frame(maxWidth: .infinity, alignment: .leading)
+-                    .background(Color.secondary.opacity(0.15))
+-                    .cornerRadius(12)
+-                    .padding(.horizontal)
+-
+-                    // Features section
+-                    VStack(alignment: .leading, spacing: 16) {
+-                        Text("Community Edition Features")
+-                            .font(fontPreset.headlineFont)
+-                            .fontWeight(.bold)
+-
+-                        Text("RepoPrompt CE makes the core feature set available without paid license gates:")
+-                            .lineSpacing(4)
+-
+-                        VStack(alignment: .leading, spacing: 12) {
+-                            HStack(alignment: .top, spacing: 12) {
+-                                Image(systemName: "infinity.circle.fill")
+-                                    .font(fontPreset.swiftUIFont(sizeAtNormal: 20))
+-                                    .foregroundColor(.blue)
+-                                    .frame(width: fontPreset.scaledMetric(24))
+-
+-                                Text("Prompt, copy, and chat workflows are available without edition token limits")
+-                                    .font(fontPreset.standardFont)
+-                            }
+-
+-                            HStack(alignment: .top, spacing: 12) {
+-                                Image(systemName: "gearshape.fill")
+-                                    .font(fontPreset.swiftUIFont(sizeAtNormal: 20))
+-                                    .foregroundColor(.blue)
+-                                    .frame(width: fontPreset.scaledMetric(24))
+-
+-                                Text("CodeMaps, agent workflows, and custom providers are available in CE")
+-                                    .font(fontPreset.standardFont)
+-                            }
+-                        }
+-                        .padding(.top, 4)
+-                    }
+-                    .padding()
+-                    .frame(maxWidth: .infinity, alignment: .leading)
+-                    .background(Color.secondary.opacity(0.15))
+-                    .cornerRadius(12)
+-                    .padding(.horizontal)
+-
+-                    // License information section
+-                    VStack(alignment: .leading, spacing: 16) {
+-                        Text("Community Edition")
+-                            .font(fontPreset.headlineFont)
+-                            .fontWeight(.bold)
+-
+-                        Text("This build removes paid activation flows and subscription prompts.")
+-                            .lineSpacing(4)
+-
+-                        HStack {
+-                            Spacer()
+-                            // Monthly subscription option
+-                            VStack(spacing: 12) {
+-                                Text("FOSS Build")
+-                                    .font(fontPreset.subheadlineFont)
+-                                    .fontWeight(.medium)
+-
+-                                Text("No license required")
+-                                    .font(fontPreset.headlineFont)
+-
+-                                Text("All CE features are enabled by default.")
+-                                    .fontWeight(.medium)
+-                                    .padding(.horizontal, 16)
+-                                    .padding(.vertical, 8)
+-                                    .background(Color.blue.opacity(0.12))
+-                                    .foregroundColor(.blue)
+-                                    .cornerRadius(8)
+-
+-                                Text("Fork, build, and use without activation")
+-                                    .font(fontPreset.subheadlineFont)
+-                                    .foregroundColor(.secondary)
+-                            }
+-                            Spacer()
+-                        }
+-                        .padding(.top, 8)
+-                    }
+-                    .padding()
+-                    .frame(maxWidth: .infinity, alignment: .leading)
+-                    .background(Color.secondary.opacity(0.15))
+-                    .cornerRadius(12)
+-                    .padding(.horizontal)
++                welcomeSection(title: "Important Migration Note") {
++                    Text("By installing this version, the app has been upgraded to no longer use the sandbox. I have made some best efforts to migrate workspaces and prompts, but some data like API settings will need to be re-entered. This migration has happened to better serve you all, with eventual automated terminal commands, among other things.")
++                        .lineSpacing(4)
++                }
++                welcomeSection(title: "Community Edition Features") {
++                    communityEditionFeatures
++                }
++                welcomeSection(title: "Community Edition") {
++                    communityEditionLicense
+                 }
+             }
+-            .padding(.vertical)
++        }
++        .padding(.vertical)
++    }
+ 
+-            // Footer with links
+-            HStack(spacing: 16) {
+-                Spacer()
++    private func welcomeSection<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
++        VStack(alignment: .leading, spacing: 16) {
++            Text(title)
++                .font(fontPreset.headlineFont)
++                .fontWeight(.bold)
++            content()
++        }
++        .padding()
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .background(Color.secondary.opacity(0.15))
++        .cornerRadius(12)
++        .padding(.horizontal)
++    }
+ 
+-                Button(action: {
+-                    NSWorkspace.shared.open(URL(string: "https://youtu.be/-J3CwrTrAlE?si=00Ig2DePtMyD_s03")!)
+-                }) {
+-                    Text("Getting Started")
+-                        .fontWeight(.medium)
+-                }
+-                .buttonStyle(CustomButtonStyle())
++    private var communityEditionFeatures: some View {
++        VStack(alignment: .leading, spacing: 12) {
++            Text("RepoPrompt CE makes the core feature set available without paid license gates:")
++                .lineSpacing(4)
++            featureRow(icon: "infinity.circle.fill", text: "Prompt, copy, and chat workflows are available without edition token limits")
++            featureRow(icon: "gearshape.fill", text: "CodeMaps, agent workflows, and custom providers are available in CE")
++        }
++        .padding(.top, 4)
++    }
+ 
+-                Button(action: {
+-                    NSWorkspace.shared.open(URL(string: "https://discord.gg/NtbFDAJPGM")!)
+-                }) {
+-                    Text("Join Discord")
+-                        .fontWeight(.medium)
+-                }
+-                .buttonStyle(CustomButtonStyle())
++    private func featureRow(icon: String, text: String) -> some View {
++        HStack(alignment: .top, spacing: 12) {
++            Image(systemName: icon)
++                .font(fontPreset.swiftUIFont(sizeAtNormal: 20))
++                .foregroundColor(.blue)
++                .frame(width: fontPreset.scaledMetric(24))
++            Text(text)
++                .font(fontPreset.standardFont)
++        }
++    }
+ 
+-                Button(action: {
+-                    NSWorkspace.shared.open(URL(string: "https://repoprompt.com")!)
+-                }) {
+-                    Text("Visit Website")
++    private var communityEditionLicense: some View {
++        VStack(alignment: .leading, spacing: 16) {
++            Text("This build removes paid activation flows and subscription prompts.")
++                .lineSpacing(4)
++            HStack {
++                Spacer()
++                VStack(spacing: 12) {
++                    Text("FOSS Build")
++                        .font(fontPreset.subheadlineFont)
+                         .fontWeight(.medium)
+-                }
+-                .buttonStyle(CustomButtonStyle())
+-
+-                // Roadmap link
+-                Button(action: {
+-                    NSWorkspace.shared.open(URL(string: "https://repoprompt.com/roadmap")!)
+-                }) {
+-                    Text("View Our New Roadmap")
++                    Text("No license required")
++                        .font(fontPreset.headlineFont)
++                    Text("All CE features are enabled by default.")
+                         .fontWeight(.medium)
++                        .padding(.horizontal, 16)
++                        .padding(.vertical, 8)
++                        .background(Color.blue.opacity(0.12))
++                        .foregroundColor(.blue)
++                        .cornerRadius(8)
++                    Text("Fork, build, and use without activation")
++                        .font(fontPreset.subheadlineFont)
++                        .foregroundColor(.secondary)
+                 }
+-                .buttonStyle(CustomButtonStyle())
+-
+                 Spacer()
+             }
+-            .padding(.bottom)
+-            .padding(.horizontal)
++            .padding(.top, 8)
+         }
+-        .frame(width: fontPreset.scaledClamped(650, max: 820), height: fontPreset.scaledClamped(720, max: 860))
+-        .background(Color(NSColor.windowBackgroundColor))
++    }
++
++    private var welcomeFooter: some View {
++        HStack(spacing: 16) {
++            Spacer()
++            footerLink("Getting Started", url: "https://youtu.be/-J3CwrTrAlE?si=00Ig2DePtMyD_s03")
++            footerLink("Join Discord", url: "https://discord.gg/NtbFDAJPGM")
++            footerLink("Visit Website", url: "https://repoprompt.com")
++            footerLink("View Our New Roadmap", url: "https://repoprompt.com/roadmap")
++            Spacer()
++        }
++        .padding(.bottom)
++        .padding(.horizontal)
++    }
++
++    private func footerLink(_ title: String, url: String) -> some View {
++        Button(action: { NSWorkspace.shared.open(URL(string: url)!) }) {
++            Text(title)
++                .fontWeight(.medium)
++        }
++        .buttonStyle(CustomButtonStyle())
++    }
++
++    private func closeWelcome() {
++        isPresented = false
++        versionManager.markWelcomeAsShown()
+     }
+ }
+diff --git a/Sources/RepoPrompt/App/DockMenuController.swift b/Sources/RepoPrompt/App/DockMenuController.swift
+index 9d0f969f..c2ab94d6 100644
+--- a/Sources/RepoPrompt/App/DockMenuController.swift
++++ b/Sources/RepoPrompt/App/DockMenuController.swift
+@@ -21,4 +21,17 @@ final class DockMenuController: NSObject {
+     func makeMenu() -> NSMenu {
+         let menu = NSMenu()
++#if os(Linux)
++        let selector = Selector("openNewWindow:")
++        _omniRegisterSelectorAction(selector) { [weak self] _ in
++            guard let self else { return }
++            self.requestNewWindow()
++            self.activateApplication()
++        }
++        let newWindowItem = NSMenuItem(
++            title: "New Window",
++            action: selector,
++            keyEquivalent: ""
++        )
++#else
+         let newWindowItem = NSMenuItem(
+             title: "New Window",
+@@ -26,4 +39,5 @@ final class DockMenuController: NSObject {
+             keyEquivalent: ""
+         )
++#endif
+         newWindowItem.target = self
+         menu.addItem(newWindowItem)
+@@ -31,7 +45,15 @@ final class DockMenuController: NSObject {
+     }
+ 
++#if os(Linux)
++    private func openNewWindow(_ sender: Any?) {
++        _ = sender
++        requestNewWindow()
++        activateApplication()
++    }
++#else
+     @objc private func openNewWindow(_ sender: Any?) {
+         requestNewWindow()
+         activateApplication()
+     }
++#endif
+ }
+diff --git a/Sources/RepoPrompt/App/InterceptingWindowDelegateProxy.swift b/Sources/RepoPrompt/App/InterceptingWindowDelegateProxy.swift
+index 1ebbdeb2..f88870e7 100644
+--- a/Sources/RepoPrompt/App/InterceptingWindowDelegateProxy.swift
++++ b/Sources/RepoPrompt/App/InterceptingWindowDelegateProxy.swift
+@@ -49,4 +49,5 @@ final class InterceptingWindowDelegateProxy: NSObject, NSWindowDelegate {
+     }
+ 
++    #if !os(Linux)
+     override func responds(to aSelector: Selector!) -> Bool {
+         if super.responds(to: aSelector) {
+@@ -59,3 +60,4 @@ final class InterceptingWindowDelegateProxy: NSObject, NSWindowDelegate {
+         forwardedDelegate
+     }
++    #endif
+ }
+diff --git a/Sources/RepoPrompt/App/MCPBackgroundModeCoordinator.swift b/Sources/RepoPrompt/App/MCPBackgroundModeCoordinator.swift
+index 2fa7751a..fd63173f 100644
+--- a/Sources/RepoPrompt/App/MCPBackgroundModeCoordinator.swift
++++ b/Sources/RepoPrompt/App/MCPBackgroundModeCoordinator.swift
+@@ -1,4 +1,34 @@
+ import AppKit
+ 
++#if os(Linux)
++@MainActor
++final class MCPBackgroundModeCoordinator: NSObject {
++    static let shared = MCPBackgroundModeCoordinator()
++
++    private(set) var backgroundedWindowID: Int?
++
++    var isBackgrounded: Bool {
++        false
++    }
++
++    func background(windowState: WindowState) {
++        _ = windowState
++        backgroundedWindowID = nil
++    }
++
++    func restore() {
++        backgroundedWindowID = nil
++    }
++
++    func clearIfBackgroundedWindow(windowID: Int) {
++        _ = windowID
++        backgroundedWindowID = nil
++    }
++
++    func resetForTermination() {
++        backgroundedWindowID = nil
++    }
++}
++#else
+ @MainActor
+ final class MCPBackgroundModeCoordinator: NSObject {
+@@ -101,2 +131,3 @@ final class MCPBackgroundModeCoordinator: NSObject {
+     }
+ }
++#endif
+diff --git a/Sources/RepoPrompt/App/RepoPromptApp.swift b/Sources/RepoPrompt/App/RepoPromptApp.swift
+index 7d8bc7cc..9264910a 100644
+--- a/Sources/RepoPrompt/App/RepoPromptApp.swift
++++ b/Sources/RepoPrompt/App/RepoPromptApp.swift
+@@ -8,6 +8,6 @@ import SwiftUI
+ struct RepoPromptFileLogHandler: LogHandler {
+     private let stream: FileHandle
+-    var metadata: Logger.Metadata = [:]
+-    var logLevel: Logger.Level = .info
++    var metadata: Logging.Logger.Metadata = [:]
++    var logLevel: Logging.Logger.Level = .info
+ 
+     init(label: String) {
+@@ -15,5 +15,5 @@ struct RepoPromptFileLogHandler: LogHandler {
+     }
+ 
+-    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
++    subscript(metadataKey key: String) -> Logging.Logger.Metadata.Value? {
+         get { metadata[key] }
+         set { metadata[key] = newValue }
+@@ -21,7 +21,7 @@ struct RepoPromptFileLogHandler: LogHandler {
+ 
+     func log(
+-        level: Logger.Level,
+-        message: Logger.Message,
+-        metadata explicitMetadata: Logger.Metadata?,
++        level: Logging.Logger.Level,
++        message: Logging.Logger.Message,
++        metadata explicitMetadata: Logging.Logger.Metadata?,
+         source: String,
+         file: String,
+@@ -36,5 +36,5 @@ struct RepoPromptFileLogHandler: LogHandler {
+     }
+ 
+-    private func renderMessage(_ message: Logger.Message, metadata explicitMetadata: Logger.Metadata?) -> String {
++    private func renderMessage(_ message: Logging.Logger.Message, metadata explicitMetadata: Logging.Logger.Metadata?) -> String {
+         var parts = [message.description]
+         let merged = mergedMetadata(explicitMetadata)
+@@ -45,5 +45,5 @@ struct RepoPromptFileLogHandler: LogHandler {
+     }
+ 
+-    private func mergedMetadata(_ explicit: Logger.Metadata?) -> String {
++    private func mergedMetadata(_ explicit: Logging.Logger.Metadata?) -> String {
+         let combined = metadata.merging(explicit ?? [:]) { _, new in new }
+         guard !combined.isEmpty else { return "" }
+@@ -178,11 +178,34 @@ struct RepoPromptSwiftUIApp: App {
+             }
+         }
++        #if os(Linux)
++        Settings { LinuxSettingsSceneContent() }
++        #endif
+     }
+ }
+ 
++#if os(Linux)
++private struct LinuxSettingsSceneContent: View {
++    @ObservedObject private var windows = WindowStatesManager.shared
++
++    var body: some View {
++        if let current = windows.allWindows.first(where: { $0.isCurrentlyFocused }) ?? windows.latestWindowState {
++            SettingsWindowRootView(
++                model: SettingsWindowCoordinator.shared.linuxSettings,
++                windowState: current
++            )
++            .frame(width: 900, height: 600)
++        }
++    }
++}
++#endif
++
+ @MainActor
+ public enum RepoPromptApplication {
+-    public static func main() {
++    public static func main() async throws {
++        #if os(Linux)
++        try await RepoPromptSwiftUIApp.main()
++        #else
+         RepoPromptSwiftUIApp.main()
++        #endif
+     }
+ }
+diff --git a/Sources/RepoPrompt/App/Sparkle/SparkleUpdateManager.swift b/Sources/RepoPrompt/App/Sparkle/SparkleUpdateManager.swift
+index 50602e05..4532a117 100644
+--- a/Sources/RepoPrompt/App/Sparkle/SparkleUpdateManager.swift
++++ b/Sources/RepoPrompt/App/Sparkle/SparkleUpdateManager.swift
+@@ -9,4 +9,120 @@ import Combine
+ import Sparkle
+ import SwiftUI
++#if canImport(FoundationNetworking)
++    import FoundationNetworking
++#endif
++
++#if os(Linux)
++
++/// Linux builds do not ship Sparkle. Keep the observable surface alive so
++/// settings and toolbar UI can render while update behavior stays disabled.
++final class SparkleUpdaterManager: ObservableObject {
++    static var shared: SparkleUpdaterManager!
++
++    private let updaterController: SPUStandardUpdaterController
++
++    var updater: SPUUpdater {
++        updaterController.updater
++    }
++
++    @Published var canCheckForUpdates = false
++    @Published private(set) var availableUpdate: AvailableUpdateNotice?
++    @Published var updateAvailable = false
++    @Published private(set) var sparkleConfigurationValid = false
++    @Published private(set) var updatesDisabledMessage: String? = "Updates are unavailable on Linux."
++    @Published var updateVersion: String?
++    @Published var updateDate: Date?
++    @Published var updateDescription: String?
++    @Published private(set) var updateChannel: UpdateChannel
++    @Published var automaticallyChecksForUpdates = false
++
++    static func cleanCorruptPreferences() {}
++
++    init(updaterController: SPUStandardUpdaterController) {
++        self.updaterController = updaterController
++        updateChannel = UpdateChannel.load()
++        updaterController.updater.automaticallyChecksForUpdates = false
++    }
++
++    func startUpdater() {
++        canCheckForUpdates = false
++        updateAvailable = false
++    }
++
++    func checkForUpdates(silent: Bool = false) {
++        _ = silent
++    }
++
++    func installUpdate() {}
++
++    func setUpdateChannel(_ channel: UpdateChannel) {
++        updateChannel = channel
++        UpdateChannel.store(channel)
++    }
++}
++
++#if DEBUG
++    extension SparkleUpdaterManager {
++        static var debugLastCheckKey: String { "SparkleLastUpdateCheck" }
++        static var debugPassiveAppcastChecksKey: String { "RepoPromptPassiveAppcastChecksEnabled" }
++        static var debugExpectedFeedURL: String { "" }
++
++        static func debugFeedURLMatchesExpected(_ raw: String) -> Bool {
++            _ = raw
++            return false
++        }
++
++        static func debugIsVersion(_ lhs: String, newerThan rhs: String) -> Bool {
++            _ = lhs
++            _ = rhs
++            return false
++        }
++
++        static func makePassiveAppcastRequest(feedURL: URL) -> URLRequest {
++            URLRequest(url: feedURL)
++        }
++
++        static func testFetchAndParseAppcastVersion(feedURL: URL, httpClient: HTTPClient) async -> String? {
++            _ = feedURL
++            _ = httpClient
++            return nil
++        }
++
++        @discardableResult
++        static func performPassiveAppcastCheck(
++            check: () async -> Bool,
++            now: Date = Date(),
++            defaults: UserDefaults = .standard
++        ) async -> Bool {
++            _ = now
++            _ = defaults
++            return await check()
++        }
++
++        func debugPublishedSnapshot() -> [String: Any] {
++            [
++                "sparkle_configuration_valid": sparkleConfigurationValid,
++                "updater_started": false,
++                "updates_disabled_message": updatesDisabledMessage ?? NSNull(),
++                "can_check_for_updates": canCheckForUpdates,
++                "sparkle_can_check_for_updates": false,
++                "passive_appcast_checks_enabled": automaticallyChecksForUpdates,
++                "sparkle_automatically_checks_for_updates": false,
++                "update_available": updateAvailable,
++                "update_version": updateVersion ?? NSNull(),
++                "update_date_present": updateDate != nil,
++                "update_description_present": updateDescription != nil,
++                "appcast_task_present": false
++            ]
++        }
++
++        @discardableResult
++        func debugTriggerPassiveCheck() async -> Bool {
++            false
++        }
++    }
++#endif
++
++#else
+ 
+ #if DEBUG
+@@ -786,2 +902,4 @@ final class SparkleUpdaterManager: ObservableObject {
+     }
+ #endif
++
++#endif
+diff --git a/Sources/RepoPrompt/App/Sparkle/SparkleVersionDisplay.swift b/Sources/RepoPrompt/App/Sparkle/SparkleVersionDisplay.swift
+index b2248dba..6e6b9518 100644
+--- a/Sources/RepoPrompt/App/Sparkle/SparkleVersionDisplay.swift
++++ b/Sources/RepoPrompt/App/Sparkle/SparkleVersionDisplay.swift
+@@ -2,4 +2,12 @@ import Foundation
+ import Sparkle
+ 
++#if os(Linux)
++
++/// Sparkle's user-driver formatting hooks are macOS-only. The Linux Sparkle
++/// compatibility module intentionally exposes only the updater state surface.
++final class SparkleVersionDisplay: NSObject {}
++
++#else
++
+ struct SparkleVersionIdentities: Equatable {
+     let available: String
+@@ -86,2 +94,4 @@ final class SparkleVersionDisplay: NSObject, SPUStandardUserDriverDelegate, SUVe
+     }
+ }
++
++#endif
+diff --git a/Sources/RepoPrompt/App/Sparkle/UpdateChannel.swift b/Sources/RepoPrompt/App/Sparkle/UpdateChannel.swift
+index 8b0c065c..f962f8b8 100644
+--- a/Sources/RepoPrompt/App/Sparkle/UpdateChannel.swift
++++ b/Sources/RepoPrompt/App/Sparkle/UpdateChannel.swift
+@@ -49,4 +49,8 @@ enum UpdateChannel: String, CaseIterable, Identifiable {
+ }
+ 
++#if os(Linux)
++/// Sparkle's feed delegate is unavailable on Linux; updates are disabled there.
++final class SparkleUpdateFeedDelegate: NSObject {}
++#else
+ final class SparkleUpdateFeedDelegate: NSObject, SPUUpdaterDelegate {
+     func feedURLString(for updater: SPUUpdater) -> String? {
+@@ -54,2 +58,3 @@ final class SparkleUpdateFeedDelegate: NSObject, SPUUpdaterDelegate {
+     }
+ }
++#endif
+diff --git a/Sources/RepoPrompt/App/Views/ContentRootShellView.swift b/Sources/RepoPrompt/App/Views/ContentRootShellView.swift
+index 3812adf7..decb95ed 100644
+--- a/Sources/RepoPrompt/App/Views/ContentRootShellView.swift
++++ b/Sources/RepoPrompt/App/Views/ContentRootShellView.swift
+@@ -1,3 +1,7 @@
+ import SwiftUI
++#if os(Linux)
++import AppKit
++import Foundation
++#endif
+ 
+ // MARK: - Content Root Shell
+@@ -7,8 +11,22 @@ struct ContentRootShellView: View {
+     @ObservedObject var workspaceApprovalManager: WorkspaceApprovalManager
+     @Binding var showWorkspaceSwitchOverlay: Bool
++    @Binding var showingAgent: Bool
++    #if os(Linux)
++    @ObservedObject private var settings = SettingsWindowCoordinator.shared.linuxSettings
++    #endif
+     @StateObject private var agentNavigationHUD = AgentNavigationHUDViewModel()
+     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+     @State private var lastAgentNavigationHUDCommand: (mode: AgentNavigationHUDMode, at: Date)?
+ 
++    #if os(Linux)
++    private func resolveClient(_ id: String, allow: Bool) {
++        let server = viewModel.state.mcpServer
++        Task { @MainActor in
++            guard server.pendingClientID == id else { return }
++            await server.resolveApproval(allow: allow, alwaysAllow: false)
++        }
++    }
++    #endif
++
+     private var isBlockingOverlayVisible: Bool {
+         showWorkspaceSwitchOverlay
+@@ -19,8 +37,23 @@ struct ContentRootShellView: View {
+     var body: some View {
+         ZStack {
++            #if os(Linux)
++            if showWorkspaceSwitchOverlay {
++                VStack(spacing: 20) {
++                    Spacer()
++                    WorkspaceSwitchLoadingOverlay {
++                        await viewModel.workspaceManager.cancelCurrentWorkspaceSwitchAndReturnToSystem()
++                    }
++                    Spacer()
++                }
++            } else {
++                routedContent
++            }
++            #else
+             routedContent
+                 .blur(radius: showWorkspaceSwitchOverlay ? 6 : 0, opaque: false)
+                 .animation(.easeInOut(duration: 0.12), value: showWorkspaceSwitchOverlay)
+ 
++            #endif
++
+             if agentNavigationHUD.isPresented {
+                 AgentNavigationHUDView(
+@@ -32,4 +65,5 @@ struct ContentRootShellView: View {
+             }
+ 
++            #if !os(Linux)
+             if showWorkspaceSwitchOverlay {
+                 WorkspaceSwitchLoadingOverlay {
+@@ -49,4 +83,6 @@ struct ContentRootShellView: View {
+             }
+ 
++            #endif
++
+             // Workspace Operation Approval Overlay
+             if let request = workspaceApprovalManager.pendingRequest,
+@@ -61,4 +97,51 @@ struct ContentRootShellView: View {
+             }
+         }
++        #if os(Linux)
++        .sheet(isPresented: Binding(
++            get: { settings.presentedWindowID == viewModel.state.windowID },
++            set: { visible in
++                if !visible, settings.presentedWindowID == viewModel.state.windowID {
++                    SettingsWindowCoordinator.shared.close()
++                }
++            }
++        )) {
++            VStack(spacing: 12) {
++                HStack {
++                    Text("Settings · " + settings.selectedTab.title).font(.headline)
++                    Spacer()
++                    Button("Done") { SettingsWindowCoordinator.shared.close() }
++                }
++                SettingsWindowRootView(model: settings, windowState: viewModel.state)
++            }
++            .padding(16)
++            .frame(width: 900, height: 600)
++        }
++        // The Linux renderer needs a subscription to invalidate the root when
++        // the nested server changes independently of the workspace.
++        .onReceive(viewModel.state.mcpServer.$pendingClientID) { _ in }
++        .sheet(isPresented: Binding(
++            get: { viewModel.state.mcpServer.pendingClientID != nil },
++            set: { visible in
++                if !visible, let id = viewModel.state.mcpServer.pendingClientID {
++                    resolveClient(id, allow: false)
++                }
++            }
++        )) {
++            if let id = viewModel.state.mcpServer.pendingClientID {
++                VStack(alignment: .leading, spacing: 16) {
++                    Text("Allow an MCP connection?").font(.title2)
++                    Text("Client name: " + String(id.filter { !$0.isNewline }.prefix(96)))
++                    Text("This client can use enabled tools to access your workspace. Only allow connections you started.")
++                    HStack {
++                        Spacer()
++                        Button("Deny") { resolveClient(id, allow: false) }
++                        Button("Allow once") { resolveClient(id, allow: true) }
++                    }
++                }
++                .padding(24)
++                .frame(width: 500)
++            }
++        }
++        #endif
+         .animation(hudAnimation, value: agentNavigationHUD.isPresented)
+         .onReceive(NotificationCenter.default.publisher(for: .showAgentNavigationHUD)) { note in
+@@ -133,7 +216,15 @@ struct ContentRootShellView: View {
+     }
+ 
++    private var linuxNeedsWorkspace: Bool {
++        #if os(Linux)
++        return viewModel.isInSystemFallback && AppLaunchConfiguration.current.forcedRootRoute != .main
++        #else
++        return false
++        #endif
++    }
++
+     @ViewBuilder
+     private var routedContent: some View {
+-        if viewModel.rootRoute == .workspaceEntry {
++        if viewModel.rootRoute == .workspaceEntry || linuxNeedsWorkspace {
+             WorkspaceEntryRootView(
+                 workspaceManager: viewModel.workspaceManager,
+@@ -147,4 +238,20 @@ struct ContentRootShellView: View {
+             )
+         } else {
++            #if os(Linux)
++            if showingAgent {
++                AgentModeView(
++                    windowState: viewModel.state,
++                    agentModeVM: viewModel.state.agentModeViewModel,
++                    promptManager: viewModel.promptManager
++                )
++                .id(viewModel.workspaceManager.activeWorkspaceID)
++            } else {
++                LinuxWorkspaceView(
++                    files: viewModel.state.workspaceFilesViewModel,
++                    prompt: viewModel.promptManager,
++                    workspace: viewModel.workspaceManager
++                )
++            }
++            #else
+             AgentModeView(
+                 windowState: viewModel.state,
+@@ -152,5 +259,256 @@ struct ContentRootShellView: View {
+                 promptManager: viewModel.promptManager
+             )
++            #endif
++        }
++    }
++}
++
++#if os(Linux)
++/// GTK cannot host the AppKit outline and editor used by AgentModeView.
++/// Share its workspace index, file selection and prompt assembly pipeline.
++private struct LinuxWorkspaceView: View {
++    @ObservedObject var files: WorkspaceFilesViewModel
++    @ObservedObject var prompt: PromptViewModel
++    @ObservedObject var workspace: WorkspaceManagerViewModel
++
++    @State private var query = ""
++    @State private var previewID: UUID?
++    @State private var previewTitle = "Source preview"
++    @State private var preview = "Choose a file to preview its contents."
++    @State private var notice = ""
++    @State private var limit = 80
++    @State private var assembling = false
++
++    @State private var records: [WorkspaceFileRecord] = []
++
++    @State private var folder = ""
++    @State private var displayedRoots: [String] = []
++
++    // Search spans the workspace. Clearing the filter returns to the open folder.
++    private var directory: (folders: [String], entries: [WorkspaceFileRecord]) {
++        if !query.isEmpty {
++            return ([], records.filter { $0.relativePath.localizedCaseInsensitiveContains(query) })
++        }
++        var folders = Set<String>()
++        var entries: [WorkspaceFileRecord] = []
++        for record in records where record.relativePath.hasPrefix(folder) {
++            let tail = record.relativePath.dropFirst(folder.count)
++            if let slash = tail.firstIndex(of: "/") {
++                folders.insert(String(tail[..<slash]))
++            } else {
++                entries.append(record)
++            }
++        }
++        return (folders.sorted(), entries)
++    }
++
++    private var rootPaths: [String] {
++        files.visibleRootFolders.map { $0.standardizedFullPath }
++    }
++
++    // The workspace projects folders lazily. Read the indexed catalog rather
++    // than limiting results to files the macOS outline has already expanded.
++    private func refreshIndex() async {
++        let paths = rootPaths
++        let store = files.workspaceFileContextStore
++        let roots = await store.rootRecords(forRootFolderPaths: paths, includeSystemRoots: false)
++        var snapshot: [WorkspaceFileRecord] = []
++        for root in roots {
++            snapshot += await store.files(inRoot: root.id)
++        }
++        guard !Task.isCancelled, paths == rootPaths else { return }
++        records = snapshot
++    }
++
++    private func resolve(_ record: WorkspaceFileRecord) async -> FileViewModel? {
++        await files.materializeFileForUserInput(record.fullPath, rootScopeOverride: .visibleWorkspace)
++    }
++
++    var body: some View {
++        HStack(alignment: .top, spacing: 16) {
++            explorer.padding(10).adwaitaStyle("omni-side").frame(width: 310)
++            Divider()
++            VStack(alignment: .leading, spacing: 12) {
++                HStack {
++                    Text(previewTitle).font(.headline).lineLimit(1)
++                    Spacer()
++                }
++                ScrollView {
++                    Group { Text(preview) }
++                        .font(.system(size: 13, design: .monospaced))
++                        .frame(maxWidth: .infinity, alignment: .leading)
++                        .padding(12)
++                }
++                .frame(maxWidth: .infinity, maxHeight: .infinity)
++                .adwaitaStyle("omni-panel")
++                Divider()
++                Text("Instructions").font(.headline)
++                TextEditor(text: $prompt.promptText)
++                    .frame(height: 100)
++                    .onChange(of: prompt.promptText) { _, _ in notice = "" }
++                actions
++                Text(notice).font(.caption).foregroundColor(.secondary)
++            }
++            .frame(maxWidth: .infinity, maxHeight: .infinity)
++        }
++        .padding(16)
++        .onAppear {
++            files.setWindowFocused(true)
++        }
++        .task(id: rootPaths) {
++            if displayedRoots != rootPaths {
++                records = []
++                query = ""
++                folder = ""
++                limit = 80
++                previewID = nil
++                previewTitle = "Source preview"
++                preview = "Choose a file to preview its contents."
++                notice = ""
++                displayedRoots = rootPaths
++            }
++            await refreshIndex()
++        }
++    }
++
++    private var explorer: some View {
++        let (folders, matches) = directory
++        let selected = Set(files.selectedFiles.map { $0.standardizedFullPath })
++        return VStack(alignment: .leading, spacing: 10) {
++            HStack {
++                Text("Files (\(query.isEmpty ? records.count : matches.count))").font(.headline)
++                Spacer()
++                Button("Workspaces") {
++                    Task { _ = await workspace.requestWorkspaceSwitch(to: workspace.getOrCreateSystemWorkspace()) }
++                }
++            }
++            HStack {
++                TextField("Filter files", text: $query).adwaitaStyle("omni-search")
++                Button("Refresh") { Task { await refreshIndex() } }
++            }
++            ScrollView {
++                VStack(alignment: .leading, spacing: 4) {
++                    if query.isEmpty, !folder.isEmpty {
++                        Button("↑  " + folder) {
++                            let parent = folder.split(separator: "/").dropLast()
++                            folder = parent.isEmpty ? "" : parent.joined(separator: "/") + "/"
++                            limit = 80
++                        }
++                    }
++                    ForEach(Array(folders.prefix(limit)), id: \.self) { name in
++                        Button(action: {
++                            folder += name + "/"
++                            limit = 80
++                        }) {
++                            Text(name)
++                        }
++                        .adwaitaStyle("flat omni-choice omni-folder")
++                    }
++                    if matches.isEmpty, folders.isEmpty {
++                        Text(query.isEmpty ? "No indexed files" : "No matching files")
++                            .foregroundColor(.secondary)
++                    }
++                    ForEach(Array(matches.prefix(limit))) { file in
++                        HStack(spacing: 6) {
++                            Toggle("", isOn: Binding(
++                                get: { selected.contains(file.standardizedFullPath) },
++                                set: { value in
++                                    Task {
++                                        guard let target = await resolve(file) else {
++                                            notice = "File unavailable. Refresh the workspace."
++                                            return
++                                        }
++                                        if value != target.isChecked { files.toggleFile(target) }
++                                        notice = ""
++                                    }
++                                }
++                            ))
++                            .labelsHidden()
++                            .accessibilityLabel("Include " + file.relativePath)
++                            Button(action: { show(file) }) {
++                                Text(query.isEmpty ? file.name : file.relativePath)
++                                    .lineLimit(1)
++                            }
++                            .adwaitaStyle(previewID == file.id ? "flat omni-choice omni-document omni-selected" : "flat omni-choice omni-document")
++                            .help(file.relativePath)
++                        }
++                    }
++                    if limit < matches.count || limit < folders.count {
++                        Button("Show more files") { limit += 80 }
++                    }
++                }
++            }
++            .frame(maxHeight: .infinity)
++            HStack {
++                Text("\(files.selectedFiles.count) selected")
++                Spacer()
++                Button("Clear") {
++                    Task {
++                        await files.clearSelection(persistWorkspace: true)
++                        notice = ""
++                    }
++                }
++                .disabled(files.selectedFiles.isEmpty)
++            }
++        }
++    }
++
++    private var actions: some View {
++        HStack(spacing: 12) {
++            Button("Preview prompt") { assemble(copy: false) }
++            Button("Copy prompt") { assemble(copy: true) }.adwaitaStyle("suggested-action")
++                .buttonStyle(.borderedProminent)
++        }
++        .disabled(assembling || (files.selectedFiles.isEmpty && prompt.promptText.isEmpty))
++    }
++
++    private func show(_ record: WorkspaceFileRecord) {
++        previewID = record.id
++        previewTitle = record.relativePath
++        preview = "Loading…"
++        Task {
++            guard let file = await resolve(record) else {
++                if previewID == record.id { preview = "File unavailable. Refresh the workspace." }
++                return
++            }
++            let content = await file.getLatestContent()
++            guard previewID == record.id else { return }
++            if let snapshot = file.previewSnapshot {
++                preview = [snapshot.statusMessage, snapshot.previewText].compactMap { $0 }.joined(separator: "\n")
++            } else {
++                preview = content.map { String($0.prefix(32_768)) } ?? "Preview unavailable"
++            }
++        }
++    }
++
++    private func assemble(copy: Bool) {
++        let requestedRoots = rootPaths
++        assembling = true
++        notice = "Building prompt…"
++        Task {
++            defer { assembling = false }
++            let result = await prompt.buildClipboard(
++                for: prompt.resolvePromptContext(),
++                selectionOverride: files.snapshotSelection()
++            )
++            guard requestedRoots == rootPaths else { return }
++            guard !result.isEmpty else {
++                notice = "No prompt generated. Check your selection and try again."
++                return
++            }
++            if copy {
++                NSPasteboard.general.clearContents()
++                guard NSPasteboard.general.setString(result, forType: .string) else {
++                    notice = "Clipboard unavailable"
++                    return
++                }
++            }
++            previewID = nil
++            previewTitle = "Prompt preview"
++            preview = String(result.prefix(32_768))
++            notice = (copy ? "Copied" : "Generated") + " \(result.count) characters" +
++                (result.count > 32_768 ? " · Preview truncated" : "")
+         }
+     }
+ }
++#endif
+diff --git a/Sources/RepoPrompt/App/Views/ContentView.swift b/Sources/RepoPrompt/App/Views/ContentView.swift
+index 09aa0088..c859d5aa 100644
+--- a/Sources/RepoPrompt/App/Views/ContentView.swift
++++ b/Sources/RepoPrompt/App/Views/ContentView.swift
+@@ -8,4 +8,5 @@ struct ContentView: View {
+ 
+     @State private var showWorkspaceSetup = false
++    @State private var showingAgent = true
+ 
+     /// Sheet for naming a brand-new preset
+@@ -31,7 +32,16 @@ struct ContentView: View {
+             viewModel: viewModel,
+             workspaceApprovalManager: workspaceApprovalManager,
+-            showWorkspaceSwitchOverlay: $showWorkspaceSwitchOverlay
++            showWorkspaceSwitchOverlay: $showWorkspaceSwitchOverlay,
++            showingAgent: $showingAgent
+         )
+         .toolbar {
++            #if os(Linux)
++            ToolbarItem(placement: .automatic) {
++                if viewModel.rootRoute != .workspaceEntry {
++                    Picker("View", selection: $showingAgent, options: [(true, "Agent"), (false, "IDE")])
++                        .pickerStyle(.segmented)
++                }
++            }
++            #endif
+             ContentViewToolbarContent(
+                 windowState: viewModel.state,
+diff --git a/Sources/RepoPrompt/App/WindowContentView.swift b/Sources/RepoPrompt/App/WindowContentView.swift
+index c6ced3ee..823c0f8d 100644
+--- a/Sources/RepoPrompt/App/WindowContentView.swift
++++ b/Sources/RepoPrompt/App/WindowContentView.swift
+@@ -22,4 +22,7 @@ struct WindowContentView: View {
+ 
+     var body: some View {
++        // Capture the rendered instance before lifecycle callbacks run outside the build context.
++        let windowState = self.windowState
++        let windowStatesManager = self.windowStatesManager
+         ContentView(windowState: windowState)
+             .safeAreaInset(edge: .top) { GlobalSettingsPersistenceBlockBanner(allowsSessionDismissal: true) }

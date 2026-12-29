@@ -19,6 +19,8 @@ typedef void WebKitWebView;
 #include <stdlib.h>
 #include <string.h>
 
+#include "Material.h"
+
 #define OMNI_ADW_INTERNAL_PRESENT_SETTINGS_ACTION_ID -1001
 
 static void omni_set_rgba(GdkRGBA *color, double red, double green, double blue, double alpha);
@@ -99,14 +101,15 @@ gboolean omni_macos_web_view_widget_scroll(GtkWidget *widget, double dx, double 
 gboolean omni_macos_web_view_widget_scroll_page(GtkWidget *widget, int direction);
 void omni_macos_web_view_set_modal_occlusion(gboolean occluded);
 void omni_macos_text_input_install(void *app);
+void omni_macos_text_input_uninstall(void *app);
 #endif
 
 #define OMNI_MACOS_ACCESSIBILITY_MAX_ELEMENTS 512
 #define OMNI_NATIVE_ACCESSIBILITY_ROW_UPDATE_LIMIT 2048
 #define OMNI_HEADER_ACTION_SEGMENTED 1
 #define OMNI_HEADER_ACTION_SELECTED 2
-#define OMNI_ENTRY_TEXT_COMMIT_DELAY_MS 1500
-#define OMNI_MODAL_DISMISS_DELAY_MS 150
+#define OMNI_ENTRY_TEXT_COMMIT_DELAY_MS 120
+#define OMNI_MODAL_DISMISS_DELAY_MS 16
 #define OMNI_ADW_LIFECYCLE_MAIN_WINDOW_CLOSE_REQUEST 1
 #define OMNI_ADW_LIFECYCLE_APP_QUIT_REQUEST 2
 
@@ -131,6 +134,8 @@ struct OmniAdwApp {
   GtkWidget *active_split_view;
   gboolean sidebar_show_sidebar;
   GHashTable *sidebar_collapsed_items;
+  GHashTable *widgets_by_name;
+  GHashTable *widgets_by_action_id;
   int32_t tab_count;
   int32_t active_tab;
   GtkWidget *settings_window;
@@ -284,6 +289,7 @@ struct OmniAdwNode {
 
 typedef struct {
   char **labels;
+  const char **icons;
   int32_t *action_ids;
   int32_t *depths;
   double *font_sizes;
@@ -1014,36 +1020,14 @@ static void omni_webkit_click_pressed(GtkGestureClick *gesture, int n_press, dou
   if (web_view) gtk_widget_grab_focus(web_view);
 }
 
-static gboolean omni_queue_widget_redraw_idle(gpointer data) {
-  GtkWidget *widget = GTK_WIDGET(data);
-  if (widget) {
-    gtk_widget_queue_resize(widget);
-    gtk_widget_queue_draw(widget);
-  }
-  g_object_unref(widget);
-  return G_SOURCE_REMOVE;
-}
-
 static void omni_queue_widget_redraw(GtkWidget *widget) {
   if (!widget) return;
-  gtk_widget_queue_resize(widget);
   gtk_widget_queue_draw(widget);
-  GtkNative *native = gtk_widget_get_native(widget);
-  GdkSurface *surface = native ? gtk_native_get_surface(native) : NULL;
-  if (surface) gdk_surface_queue_render(surface);
-  if (GTK_IS_ENTRY(widget) || GTK_IS_TEXT_VIEW(widget)) return;
-  g_object_ref(widget);
-  g_idle_add(omni_queue_widget_redraw_idle, widget);
 }
 
 static void omni_queue_widget_and_ancestors_redraw(GtkWidget *widget) {
-  GtkWidget *current = widget;
-  int depth = 0;
-  while (current && depth < 8) {
-    omni_queue_widget_redraw(current);
-    current = gtk_widget_get_parent(current);
-    depth += 1;
-  }
+  if (!widget) return;
+  gtk_widget_queue_draw(widget);
 }
 
 static void omni_webkit_load_changed(WebKitWebView *web_view, WebKitLoadEvent load_event, gpointer user_data) {
@@ -2330,6 +2314,7 @@ static void free_string_list_data(gpointer data) {
     }
   }
   free(list->labels);
+  g_free(list->icons);
   free(list->action_ids);
   free(list->depths);
   free(list->font_sizes);
@@ -2786,9 +2771,13 @@ static void omni_flush_pending_ui(OmniAdwApp *app) {
     omni_schedule_pending_ui_flush(app);
     return;
   }
+  // The GTK loop owns dispatch. A nested drain can process another click
+  // while the previous action is still replacing its widget tree.
+#ifndef __linux__
   while (g_main_context_pending(NULL)) {
     g_main_context_iteration(NULL, FALSE);
   }
+#endif
   GdkDisplay *display = gdk_display_get_default();
   if (display) gdk_display_flush(display);
   omni_macos_accessibility_cancel_pending(app);
@@ -2802,6 +2791,7 @@ static void install_application_actions(OmniAdwApp *app);
 static void on_settings_clicked(GtkButton *button, gpointer data);
 static gboolean on_settings_close_request(GtkWindow *window, gpointer data);
 static gboolean on_main_window_close_request(GtkWindow *window, gpointer data);
+static GtkWidget *find_widget_for_name(GtkWidget *widget, const char *name);
 static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data);
 static void on_key_released(GtkEventControllerKey *controller, guint keyval, guint keycode, GdkModifierType state, gpointer data);
 static void on_window_click_pressed(GtkGestureClick *gesture, int n_press, double x, double y, gpointer data);
@@ -2824,6 +2814,7 @@ static void omni_widget_add_css_classes(GtkWidget *widget, const char *css_class
 static void omni_widget_replace_css_classes(GtkWidget *widget, const char *storage_key, const char *css_classes);
 static void wire_actions(GtkWidget *widget, OmniAdwApp *app);
 static GtkWidget *find_widget_for_action(GtkWidget *widget, int32_t action_id);
+static void omni_grab_focus_if_ready(GtkWidget *widget);
 static int32_t first_action_id_with_accessible_label(GtkWidget *widget, const char *wanted);
 static void on_string_list_setup(GtkSignalListItemFactory *factory, GtkListItem *list_item, gpointer data);
 static void on_string_list_bind(GtkSignalListItemFactory *factory, GtkListItem *list_item, gpointer data);
@@ -2939,10 +2930,14 @@ static void omni_install_log_filter_once(void) {
 }
 
 static GtkCssProvider *omni_semantic_color_provider = NULL;
+static int omni_semantic_color_dark_state = -1;
 static GtkCssProvider *omni_dynamic_css_provider = NULL;
 static GHashTable *omni_dynamic_css_rule_set = NULL;
 static GString *omni_dynamic_css_rules = NULL;
 static gboolean omni_dynamic_css_provider_installed = FALSE;
+static gboolean omni_dynamic_css_dirty = FALSE;
+static int omni_dynamic_css_batch_depth = 0;
+static char *omni_last_color_scheme = NULL;
 
 static void omni_install_dynamic_css_provider(void) {
   GdkDisplay *display = gdk_display_get_default();
@@ -2950,15 +2945,31 @@ static void omni_install_dynamic_css_provider(void) {
   if (!omni_dynamic_css_provider) {
     omni_dynamic_css_provider = gtk_css_provider_new();
   }
+  gboolean newly_installed = FALSE;
   if (!omni_dynamic_css_provider_installed) {
     gtk_style_context_add_provider_for_display(
         display,
         GTK_STYLE_PROVIDER(omni_dynamic_css_provider),
         GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 20);
     omni_dynamic_css_provider_installed = TRUE;
+    newly_installed = TRUE;
   }
-  if (omni_dynamic_css_rules && omni_dynamic_css_rules->len > 0) {
+  if ((omni_dynamic_css_dirty || newly_installed) && omni_dynamic_css_rules && omni_dynamic_css_rules->len > 0) {
     gtk_css_provider_load_from_string(omni_dynamic_css_provider, omni_dynamic_css_rules->str);
+    omni_dynamic_css_dirty = FALSE;
+  }
+}
+
+void omni_adw_begin_css_batch(void) {
+  omni_dynamic_css_batch_depth += 1;
+}
+
+void omni_adw_end_css_batch(void) {
+  if (omni_dynamic_css_batch_depth > 0) {
+    omni_dynamic_css_batch_depth -= 1;
+  }
+  if (omni_dynamic_css_batch_depth == 0 && (omni_dynamic_css_dirty || !omni_dynamic_css_provider_installed)) {
+    omni_install_dynamic_css_provider();
   }
 }
 
@@ -2971,18 +2982,28 @@ void omni_adw_register_dynamic_css(const char *css_rule) {
     omni_dynamic_css_rules = g_string_new("");
   }
   if (g_hash_table_contains(omni_dynamic_css_rule_set, css_rule)) {
-    omni_install_dynamic_css_provider();
+    if (omni_dynamic_css_batch_depth == 0 && (!omni_dynamic_css_provider_installed || omni_dynamic_css_dirty)) {
+      omni_install_dynamic_css_provider();
+    }
     return;
   }
   g_hash_table_add(omni_dynamic_css_rule_set, g_strdup(css_rule));
   g_string_append(omni_dynamic_css_rules, css_rule);
   g_string_append_c(omni_dynamic_css_rules, '\n');
-  omni_install_dynamic_css_provider();
+  omni_dynamic_css_dirty = TRUE;
+  if (omni_dynamic_css_batch_depth == 0) {
+    omni_install_dynamic_css_provider();
+  }
 }
 
 static void omni_install_semantic_color_css(gboolean dark) {
   GdkDisplay *display = gdk_display_get_default();
   if (!display) return;
+  int dark_state = dark ? 1 : 0;
+  if (omni_semantic_color_provider && omni_semantic_color_dark_state == dark_state) {
+    return;
+  }
+  omni_semantic_color_dark_state = dark_state;
   if (omni_semantic_color_provider) {
     gtk_style_context_remove_provider_for_display(display, GTK_STYLE_PROVIDER(omni_semantic_color_provider));
     g_clear_object(&omni_semantic_color_provider);
@@ -3030,18 +3051,21 @@ static void omni_install_css_once(void) {
   const char *css =
     ".omni-stack { padding: 0; }"
     ".omni-overlay { padding: 0; background: transparent; }"
-    ".omni-shell { background: @window_bg_color; }"
-    ".omni-header { min-height: 44px; padding: 8px 12px; border-bottom: 1px solid @borders; background: @headerbar_bg_color; }"
+    ".omni-shell { font-family: 'Adwaita Sans', 'Cantarell', 'Ubuntu Sans', sans-serif; background: linear-gradient(120deg, alpha(@accent_bg_color,0.055), transparent 65%), @window_bg_color; }"
+    ".omni-header { min-height: 40px; padding: 4px 10px; border-bottom: 1px solid @borders; background: alpha(@headerbar_bg_color,0.72); }"
     ".omni-app-menu-surface { min-width: 228px; padding: 6px; border: 1px solid @borders; border-radius: 8px; background: @popover_bg_color; background-color: @popover_bg_color; color: @popover_fg_color; box-shadow: 0 8px 24px alpha(black,0.28); }"
     ".omni-app-menu-surface button { min-height: 38px; padding: 0 12px; border-radius: 6px; }"
-    ".omni-title { font-weight: 700; }"
+    ".omni-header .omni-toolbar-pill { border-radius: 20px; padding: 3px 12px; box-shadow: inset 0 0 0 1px alpha(@view_fg_color,0.18); }"
+    ".omni-toolbar-pill image { color: @accent_color; }"
+    ".omni-title { font-weight: 700; font-size: 16px; }"
     ".omni-tab-strip { margin-top: 2px; margin-bottom: 4px; }"
     ".omni-selected-tab { min-height: 24px; padding: 2px 12px; border-radius: 7px 7px 0 0; font-weight: 600; background: @card_bg_color; border: 1px solid @borders; }"
     ".omni-inactive-tab { min-height: 24px; padding: 2px 12px; border-radius: 7px 7px 0 0; background: transparent; }"
     ".omni-body { padding: 0; }"
+    ".omni-sheet-backdrop { filter: blur(3px); }"
     ".card { border-radius: 10px; padding: 12px; margin: 0; background: @card_bg_color; }"
     ".adw-dialog { padding: 0; margin: 0; background: transparent; }"
-    ".omni-sheet-surface { padding: 18px; margin: 18px; border-radius: 12px; border: 1px solid @borders; background: @popover_bg_color; background-color: @popover_bg_color; color: @window_fg_color; box-shadow: 0 12px 36px alpha(black,0.35); }"
+    ".omni-sheet-surface { padding: 16px; margin: 0; border-radius: 18px; border: 1px solid alpha(@view_fg_color,0.12); background: alpha(@popover_bg_color,0.96); color: @window_fg_color; }"
     ".boxed-list { border-radius: 0; padding: 0; margin: 0; background: @view_bg_color; background-color: @view_bg_color; }"
     ".boxed-list row { min-height: 56px; padding: 0; margin: 0; border-radius: 0; background: transparent; background-color: transparent; border-bottom: 1px solid @borders; }"
     ".boxed-list row.omni-multiline-list-row { min-height: 64px; }"
@@ -3067,6 +3091,57 @@ static void omni_install_css_once(void) {
     ".omni-inline-link-button { min-height: 18px; min-width: 0; padding: 0 3px; margin: 0 1px; border-radius: 4px; background: transparent; background-color: transparent; box-shadow: none; color: #ff6600; }"
     ".omni-inline-link-button:hover { background: rgba(255,102,0,0.12); background-color: rgba(255,102,0,0.12); }"
     ".omni-inline-link-button label { padding: 0; color: inherit; }"
+    ".omni-tile { padding: 12px 14px; border-radius: 14px; border: 1px solid alpha(@view_fg_color,0.08); background: alpha(@view_fg_color,0.045); }"
+    ".omni-tile:hover { background: alpha(@accent_bg_color,0.11); }"
+    ".omni-tile:selected { background: alpha(@accent_bg_color,0.18); border-color: alpha(@accent_bg_color,0.85); }"
+    ".omni-tile image { color: @accent_color; }"
+    ".omni-tile.success image { color: @success_color; }"
+    ".omni-tile.success:selected { background: alpha(@success_color,0.12); border-color: alpha(@success_color,0.65); }"
+    ".omni-tile.purple image { color: #c061cb; }"
+    ".omni-tile.purple:selected { background: alpha(#c061cb,0.12); border-color: alpha(#c061cb,0.7); }"
+    ".omni-tile .omni-muted { font-weight: normal; }"
+    ".omni-side { background: linear-gradient(145deg,alpha(#168acd,0.18),transparent 48%,alpha(#20b490,0.08)),alpha(@view_bg_color,0.72); border-right: 1px solid alpha(@view_fg_color,0.1); }"
+    ".omni-bubble { background: alpha(#3584e4,0.11); border: 1px solid alpha(#3584e4,0.28); border-radius: 16px; padding: 14px; }"
+    ".omni-prose { font-size: 15px; line-height: 1.45; }"
+    ".omni-code { font-family: monospace; font-size: 13px; padding: 10px; border-radius: 10px; background: alpha(@view_fg_color,0.055); }"
+    ".omni-tool { border-radius: 12px; padding: 6px 10px; background: alpha(@view_fg_color,0.05); }"
+    ".omni-tool image { color: @accent_color; }"
+    ".omni-tip { padding: 14px; background: alpha(@view_fg_color,0.04); border-radius: 12px; }"
+    ".omni-tip image { color: @accent_color; }"
+    ".omni-rich-button image:only-child { margin: 0 3px; }"
+    ".omni-glass { background: linear-gradient(160deg,alpha(@view_fg_color,0.085),alpha(@view_fg_color,0.035)),alpha(@window_bg_color,0.74); border-radius: 14px; box-shadow: inset 0 0 0 1px alpha(@view_fg_color,0.13), 0 2px 6px alpha(black,0.10); }"
+    ".omni-glass.omni-capsule { border-radius: 999px; }"
+    ".omni-glass.omni-interactive:hover { background: alpha(@view_fg_color,0.14); }"
+    ".omni-panel { border-radius: 16px; background: @view_bg_color; border: 1px solid alpha(@view_fg_color,0.10); }"
+    ".omni-inset { background: alpha(@view_fg_color,0.04); border-radius: 14px; border: 1px solid alpha(@view_fg_color,0.08); }"
+    ".omni-choice { border-radius: 10px; min-height: 34px; padding: 1px 10px; font-weight: normal; }"
+    ".omni-choice:selected { background: alpha(@accent_bg_color,0.24); color: @view_fg_color; font-weight: bold; }"
+    ".omni-choice:selected image { color: @accent_color; }"
+    ".omni-choice:hover { background: alpha(@accent_bg_color,0.14); }"
+    ".omni-search { border-radius: 20px; min-height: 34px; padding: 0 12px; }"
+    ".omni-composer entry { background: transparent; box-shadow: none; min-height: 42px; }"
+    ".omni-composer entry:focus-within { box-shadow: inset 0 -2px @accent_bg_color; }"
+    ".omni-composer button, .omni-pills button { border-radius: 18px; padding: 0 10px; }"
+    ".omni-muted, .omni-muted label { color: alpha(@view_fg_color,0.68); font-size: 13px; }"
+    ".omni-heading, .omni-heading label { font-size: 21px; font-weight: 650; }"
+    ".omni-shell .omni-chat { padding: 3px 14px; border-radius: 20px; font-size: 15px; }"
+    ".omni-chat image { color: alpha(@view_fg_color,0.68); }"
+    ".omni-chat:selected image { color: @accent_color; }"
+    ".omni-shell .omni-search { background: alpha(@view_bg_color,0.26); box-shadow: inset 0 0 0 1px alpha(@view_fg_color,0.25); }"
+    ".omni-shell .omni-search:focus-within { box-shadow: inset 0 0 0 2px @accent_bg_color; }"
+    ".omni-side .omni-inset { padding: 9px; background: linear-gradient(145deg,alpha(@view_fg_color,0.065),alpha(@view_fg_color,0.025)); box-shadow: inset 0 1px alpha(white,0.06); }"
+    ".omni-shell .omni-composer { margin: 5px 14px 12px; background: alpha(@view_bg_color,0.87); box-shadow: 0 4px 10px alpha(black,0.12); }"
+    ".omni-composer entry { font-size: 16px; }"
+    ".omni-pills { margin: 1px 10px; }"
+    ".omni-inset.omni-pills { margin: 2px; }"
+    ".omni-tile, .omni-choice, .omni-tool, .omni-segmented-control button { transition: background-color 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out; }"
+    ".omni-tile { font-size: 15px; box-shadow: inset 0 1px alpha(white,0.045); }"
+    ".omni-tile image:first-child { padding: 4px; border-radius: 8px; background-color: alpha(currentColor,0.12); }"
+    ".omni-tile .omni-muted { line-height: 1.23; }"
+    ".omni-tile:hover { box-shadow: inset 0 0 0 1px alpha(@accent_color,0.36); }"
+    ".omni-tile:active { box-shadow: inset 0 0 0 2px alpha(@accent_color,0.55); }"
+    ".omni-tool { margin: 0 10px; }"
+    ".omni-provider { min-height: 36px; padding: 3px 10px; border-radius: 10px; }"
     ".omni-sidebar-list { background: @window_bg_color; padding: 8px 0; }"
     ".omni-sidebar-list row { min-height: 25px; padding: 0; border-radius: 6px; margin: 0 6px 1px 6px; background: transparent; background-color: transparent; }"
     ".omni-sidebar-list row:hover { background: transparent; }"
@@ -3120,11 +3195,43 @@ static void omni_install_css_once(void) {
     ".omni-bg-orange { background: rgba(255,149,0,0.18); background-color: rgba(255,149,0,0.18); }"
     ".omni-bg-orange-muted { background: rgba(255,149,0,0.12); background-color: rgba(255,149,0,0.12); }"
     ".omni-bg-card { background: alpha(@view_fg_color, 0.10); background-color: alpha(@view_fg_color, 0.10); border-radius: 10px; }"
-    ".omni-bg-material-bar { background: @headerbar_bg_color; background-color: @headerbar_bg_color; }"
-    ".omni-bg-material-background { background: @view_bg_color; background-color: @view_bg_color; }"
-    ".omni-bg-material-ultra-thin { background: alpha(@view_fg_color, 0.025); background-color: alpha(@view_fg_color, 0.025); border-radius: 10px; }"
-    ".omni-bg-material-thin { background: alpha(@view_fg_color, 0.035); background-color: alpha(@view_fg_color, 0.035); border-radius: 10px; }"
-    ".omni-bg-material-regular { background: alpha(@view_fg_color, 0.045); background-color: alpha(@view_fg_color, 0.045); border-radius: 10px; }"
+    "window.omni-translucent, window.omni-translucent > contents { background: transparent; }"
+    ".omni-translucent .omni-shell { background: alpha(@window_bg_color,0.68); }"
+    ".omni-translucent .omni-side { background: linear-gradient(145deg,alpha(@accent_bg_color,0.13),transparent 60%),alpha(@view_bg_color,0.18); }"
+    ".omni-translucent .navigation-view, .omni-translucent .navigation-view > .sidebar-pane { background: transparent; }"
+    ".omni-translucent .navigation-view > .content-pane, .omni-translucent .omni-side ~ * { background-color: alpha(@window_bg_color,0.91); }"
+    ".omni-translucent .omni-header { background: alpha(@headerbar_bg_color,0.48); }"
+    ".omni-glass.omni-glass-clear { background: alpha(@window_bg_color,0.16); }"
+    ".omni-bg-material-bar { background: alpha(@headerbar_bg_color,0.72); }"
+    ".omni-bg-material-background { background: alpha(@view_bg_color,0.88); }"
+    ".omni-bg-material-ultra-thin { background: alpha(@window_bg_color,0.18); border-radius: 10px; }"
+    ".omni-bg-material-thin { background: alpha(@window_bg_color,0.34); border-radius: 10px; }"
+    ".omni-bg-material-regular { background: alpha(@window_bg_color,0.5); border-radius: 10px; }"
+    ".omni-bg-material-thick { background: alpha(@window_bg_color,0.68); border-radius: 10px; }"
+    ".omni-bg-material-ultra-thick { background: alpha(@window_bg_color,0.84); border-radius: 10px; }"
+
+    ".omni-solid-material, .omni-glass.omni-solid-material { background: @window_bg_color; }"
+    ".omni-reader listview.boxed-list { background: transparent; padding: 20px; border: none; box-shadow: none; }"
+    ".omni-reader listview.boxed-list row { min-height: 16px; padding: 0; background: transparent; }"
+    ".omni-reader .omni-monospace-text { font-family: monospace; }"
+    ".omni-reader .omni-plain-list { padding: 22px 12px; }"
+    ".omni-reader .omni-plain-list row { min-height: 16px; }"
+    ".omni-reader .omni-plain-list row.omni-action-list-row { min-height: 31px; border-color: alpha(@view_fg_color,0.085); }"
+    ".omni-reader .omni-list-row-button label { padding: 0; font-family: 'Adwaita Sans', sans-serif; font-size: 14px; }"
+    ".omni-reader .omni-list-row-button image { margin-left: 16px; }"
+    ".omni-reader .omni-sidebar-list { background: transparent; padding: 14px 6px; }"
+    ".omni-reader .omni-sidebar-label { font-weight: 400; }"
+    ".omni-reader .omni-sidebar-row-button { min-height: 29px; }"
+    ".omni-bottom-bar { background: alpha(@headerbar_bg_color,0.9); border-top: 1px solid @borders; padding: 6px 10px; }"
+    ".omni-bottom-bar button { padding: 3px 6px; border-radius: 8px; min-width: 22px; min-height: 25px; }"
+    ".omni-bottom-bar entry { border-radius: 9px; min-height: 30px; background: alpha(@view_fg_color,0.08); }"
+    ".omni-terminal, .omni-terminal .navigation-view, .omni-terminal .content-pane, .omni-terminal .omni-plain-list, .omni-terminal .view { background: #0d0d14; }"
+    ".omni-terminal .sidebar-pane, .omni-terminal .omni-sidebar-list, .omni-terminal .omni-bottom-bar { background: #19191f; }"
+    ".omni-terminal .omni-plain-list row.omni-action-list-row { border-color: alpha(white,0.09); }"
+    ".omni-terminal.omni-amber label, .omni-terminal.omni-amber image, .omni-terminal.omni-amber entry { color: #ffb333; text-shadow: 0 0 3px alpha(#ffb333,0.5); }"
+    ".omni-terminal.omni-green label, .omni-terminal.omni-green image, .omni-terminal.omni-green entry { color: #33ff66; text-shadow: 0 0 3px alpha(#33ff66,0.5); }"
+    ".omni-terminal .omni-bottom-bar button, .omni-terminal .omni-bottom-bar entry { background: alpha(white,0.09); }"
+    ".omni-terminal .omni-list-row-button:hover, .omni-terminal .omni-sidebar-row-button:hover, .omni-terminal .omni-bottom-bar button:hover { background: alpha(white,0.13); }"
     ".omni-bg-accent { background: @accent_bg_color; background-color: @accent_bg_color; border-radius: 6px; }"
     ".omni-bg-primary { background: alpha(@view_fg_color, 0.14); background-color: alpha(@view_fg_color, 0.14); border-radius: 6px; }"
     ".omni-bg-secondary { background: alpha(@view_fg_color, 0.10); background-color: alpha(@view_fg_color, 0.10); border-radius: 6px; }"
@@ -3169,11 +3276,15 @@ static void omni_install_css_once(void) {
     ".omni-symbol-image { -gtk-icon-size: 16px; min-width: 16px; min-height: 16px; }"
     ".omni-go-button { min-width: 46px; min-height: 34px; padding: 0 12px; font-weight: 700; }"
     ".omni-segmented-control { margin: 0 4px; }"
+    ".omni-header .omni-segmented-control { border-radius: 20px; padding: 3px; background: alpha(@view_fg_color,0.065); box-shadow: inset 0 0 0 1px alpha(@view_fg_color,0.13); }"
+    ".omni-header .omni-segmented-control button.flat { border-radius: 18px; min-width: 50px; }"
+    ".omni-header .omni-segmented-control button.flat:checked { background: alpha(@view_fg_color,0.16); color: @view_fg_color; box-shadow: inset 0 1px alpha(white,0.09), 0 1px 3px alpha(black,0.13); }"
+    ".omni-header .omni-segmented-control button.flat:checked label { color: @view_fg_color; }"
     ".omni-segmented-control button { min-height: 30px; padding: 0 12px; border-radius: 0; }"
     ".omni-segmented-control button:first-child { border-radius: 8px 0 0 8px; }"
     ".omni-segmented-control button:last-child { border-radius: 0 8px 8px 0; }"
-    ".omni-segmented-control button.omni-selected-segment { background: @accent_bg_color; background-color: @accent_bg_color; color: @accent_fg_color; }"
-    ".omni-segmented-control button.omni-selected-segment image, .omni-segmented-control button.omni-selected-segment label { color: @accent_fg_color; }"
+    ".omni-segmented-control button:checked { background: @accent_bg_color; background-color: @accent_bg_color; color: @accent_fg_color; }"
+    ".omni-segmented-control button:checked image, .omni-segmented-control button:checked label { color: @accent_fg_color; }"
     "preferencesgroup { margin-bottom: 12px; }"
     "actionrow entry, actionrow dropdown { min-width: 220px; }"
     ".omni-color-menu-button { min-width: 42px; min-height: 30px; padding: 3px; }"
@@ -3218,6 +3329,10 @@ void omni_adw_set_color_scheme(const char *scheme) {
   if (!scheme || !scheme[0]) return;
   AdwStyleManager *manager = adw_style_manager_get_default();
   GtkSettings *settings = gtk_settings_get_default();
+  gboolean is_system = g_ascii_strcasecmp(scheme, "default") == 0 || g_ascii_strcasecmp(scheme, "system") == 0;
+  if (!is_system && omni_last_color_scheme && g_ascii_strcasecmp(omni_last_color_scheme, scheme) == 0 && omni_semantic_color_provider) {
+    return;
+  }
   gboolean dark = FALSE;
 
   if (g_ascii_strcasecmp(scheme, "dark") == 0 || g_ascii_strcasecmp(scheme, "force-dark") == 0) {
@@ -3232,26 +3347,44 @@ void omni_adw_set_color_scheme(const char *scheme) {
       g_object_set(settings, "gtk-interface-color-scheme", GTK_INTERFACE_COLOR_SCHEME_LIGHT, NULL);
     }
     dark = FALSE;
-  } else if (g_ascii_strcasecmp(scheme, "default") == 0 || g_ascii_strcasecmp(scheme, "system") == 0) {
-    if (manager) adw_style_manager_set_color_scheme(manager, ADW_COLOR_SCHEME_DEFAULT);
-    if (settings && g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme")) {
-      g_object_set(settings, "gtk-interface-color-scheme", GTK_INTERFACE_COLOR_SCHEME_DEFAULT, NULL);
+  } else if (is_system) {
+    if (!omni_last_color_scheme || g_ascii_strcasecmp(omni_last_color_scheme, scheme) != 0) {
+      if (manager) adw_style_manager_set_color_scheme(manager, ADW_COLOR_SCHEME_DEFAULT);
+      if (settings && g_object_class_find_property(G_OBJECT_GET_CLASS(settings), "gtk-interface-color-scheme")) {
+        g_object_set(settings, "gtk-interface-color-scheme", GTK_INTERFACE_COLOR_SCHEME_DEFAULT, NULL);
+      }
     }
     dark = manager ? adw_style_manager_get_dark(manager) : FALSE;
+  }
+  if (!omni_last_color_scheme || g_ascii_strcasecmp(omni_last_color_scheme, scheme) != 0) {
+    free(omni_last_color_scheme);
+    omni_last_color_scheme = omni_strdup(scheme);
   }
   omni_install_semantic_color_css(dark);
 }
 
+static void omni_entry_cancel_pending_text_commit(GtkWidget *widget);
+
 static void sync_header_entry(OmniAdwApp *app) {
   if (!app || !app->header_entry) return;
   const char *placeholder = app->header_entry_placeholder ? app->header_entry_placeholder : "";
-  gtk_entry_set_placeholder_text(GTK_ENTRY(app->header_entry), app->header_entry_placeholder ? app->header_entry_placeholder : "");
+  const char *current_placeholder = gtk_entry_get_placeholder_text(GTK_ENTRY(app->header_entry));
+  if (!current_placeholder || strcmp(current_placeholder, placeholder) != 0) {
+    gtk_entry_set_placeholder_text(GTK_ENTRY(app->header_entry), placeholder);
+  }
   const char *next = app->header_entry_text ? app->header_entry_text : "";
   gboolean has_navigation_entry = app->header_entry_action_id > 0 || placeholder[0] || next[0];
   if (app->header_entry_row) gtk_widget_set_visible(app->header_entry_row, has_navigation_entry);
   if (app->header_title_label) gtk_widget_set_visible(app->header_title_label, !has_navigation_entry && app->tab_count <= 1);
   const char *current = gtk_editable_get_text(GTK_EDITABLE(app->header_entry));
-  if (!current || strcmp(current, next) != 0) {
+  // A render triggered by an unrelated change can precede the debounced binding.
+  // Preserve the user's live edit only while it belongs to this same action.
+  if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(app->header_entry), "omni-action-id")) != app->header_entry_action_id) {
+    omni_entry_cancel_pending_text_commit(app->header_entry);
+    g_object_set_data(G_OBJECT(app->header_entry), "omni-pending-text-value", NULL);
+  }
+  gboolean editing = g_object_get_data(G_OBJECT(app->header_entry), "omni-pending-text-source") != NULL;
+  if (!editing && (!current || strcmp(current, next) != 0)) {
     g_object_set_data(G_OBJECT(app->header_entry), "omni-updating", GINT_TO_POINTER(1));
     gtk_editable_set_text(GTK_EDITABLE(app->header_entry), next);
     g_object_set_data(G_OBJECT(app->header_entry), "omni-updating", NULL);
@@ -3319,6 +3452,8 @@ static void ensure_header_title_widget(OmniAdwApp *app) {
 
   app->header_title_label = gtk_label_new(app->title ? app->title : "OmniUI Adwaita");
   gtk_widget_add_css_class(app->header_title_label, "omni-title");
+  gtk_label_set_ellipsize(GTK_LABEL(app->header_title_label), PANGO_ELLIPSIZE_END);
+  gtk_label_set_max_width_chars(GTK_LABEL(app->header_title_label), 40);
   gtk_widget_set_halign(app->header_title_label, GTK_ALIGN_CENTER);
   gtk_widget_set_valign(app->header_title_label, GTK_ALIGN_CENTER);
   omni_accessible_label(app->header_title_label, app->title ? app->title : "OmniUI Adwaita");
@@ -3697,6 +3832,8 @@ static void on_app_activate(GApplication *application, gpointer data) {
     gtk_widget_add_controller(app->window, scroll_controller);
   }
   gtk_window_present(GTK_WINDOW(app->window));
+  if (app->focused_action_id > 0)
+    omni_grab_focus_if_ready(find_widget_for_action(app->content, app->focused_action_id));
   omni_macos_accessibility_schedule(app);
   if (app->present_settings_on_activate) {
     app->present_settings_on_activate = FALSE;
@@ -3769,8 +3906,9 @@ static gboolean on_main_window_close_request(GtkWindow *window, gpointer data) {
   OmniAdwApp *app = (OmniAdwApp *)data;
   if (!app || !app->lifecycle_callback) return FALSE;
   int32_t should_quit = app->lifecycle_callback(OMNI_ADW_LIFECYCLE_MAIN_WINDOW_CLOSE_REQUEST, app->context);
-  if (should_quit) return FALSE;
+  // Keep the widget tree alive until the renderer stops dispatching updates.
   if (app->window) gtk_widget_set_visible(app->window, FALSE);
+  if (should_quit) g_application_quit(G_APPLICATION(app->application));
   return TRUE;
 }
 
@@ -3802,7 +3940,14 @@ static void on_expander_expanded_notify(GObject *object, GParamSpec *pspec, gpoi
 }
 
 static void omni_grab_focus_if_ready(GtkWidget *widget) {
-  if (!widget || !gtk_widget_get_focusable(widget)) return;
+  if (!widget || !gtk_widget_get_root(widget)) return;
+  // GtkEntry delegates focus to its internal GtkText. Its own focusable
+  // property is false even though it accepts keyboard input.
+  if (GTK_IS_ENTRY(widget)) {
+    gtk_entry_grab_focus_without_selecting(GTK_ENTRY(widget));
+    return;
+  }
+  if (!gtk_widget_get_focusable(widget)) return;
   if (GTK_IS_LIST_BOX_ROW(widget) && !GTK_IS_LIST_BOX(gtk_widget_get_parent(widget))) return;
   gtk_widget_grab_focus(widget);
 }
@@ -3824,6 +3969,7 @@ static void on_required_click_released(GtkGestureClick *gesture, int n_press, do
 }
 
 static void on_toggled(GtkCheckButton *button, gpointer data) {
+  if (g_object_get_data(G_OBJECT(button), "omni-updating") != NULL) return;
   OmniAdwApp *app = (OmniAdwApp *)g_object_get_data(G_OBJECT(button), "omni-app");
   int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "omni-action-id"));
   gtk_accessible_update_state(
@@ -3919,8 +4065,8 @@ static void sidebar_update_row_disclosure(GtkWidget *row, OmniStringListData *li
   GtkWidget *disclosure = gtk_button_get_child(GTK_BUTTON(disclosure_button));
   gboolean has_children = sidebar_row_has_children(list, index);
   gtk_widget_set_visible(disclosure_button, has_children);
-  if (GTK_IS_LABEL(disclosure)) {
-    gtk_label_set_text(GTK_LABEL(disclosure), has_children ? (list->collapsed && list->collapsed[index] ? "▸" : "▾") : "");
+  if (GTK_IS_IMAGE(disclosure)) {
+    gtk_image_set_from_icon_name(GTK_IMAGE(disclosure), list->collapsed && list->collapsed[index] ? "pan-end-symbolic" : "pan-down-symbolic");
   }
   omni_accessible_label(disclosure_button, has_children ? (list->collapsed[index] ? "Expand" : "Collapse") : "");
   omni_accessible_set_expanded(disclosure_button, has_children && !list->collapsed[index]);
@@ -3973,7 +4119,10 @@ static void on_string_list_setup(GtkSignalListItemFactory *factory, GtkListItem 
   gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
   gtk_widget_set_hexpand(label, TRUE);
   gtk_widget_set_halign(label, GTK_ALIGN_FILL);
-  gtk_button_set_child(GTK_BUTTON(button), label);
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_box_append(GTK_BOX(box), gtk_image_new());
+  gtk_box_append(GTK_BOX(box), label);
+  gtk_button_set_child(GTK_BUTTON(button), box);
   gtk_list_item_set_child(list_item, button);
 }
 
@@ -3981,8 +4130,10 @@ static void on_string_list_bind(GtkSignalListItemFactory *factory, GtkListItem *
   GtkWidget *button = gtk_list_item_get_child(list_item);
   gpointer item = gtk_list_item_get_item(list_item);
   if (!GTK_IS_BUTTON(button)) return;
-  GtkWidget *label = gtk_button_get_child(GTK_BUTTON(button));
-  if (!GTK_IS_LABEL(label)) return;
+  GtkWidget *box = gtk_button_get_child(GTK_BUTTON(button));
+  GtkWidget *label = gtk_widget_get_last_child(box);
+  GtkWidget *image = gtk_widget_get_first_child(box);
+  if (!GTK_IS_LABEL(label) || !GTK_IS_IMAGE(image)) return;
   guint position = gtk_list_item_get_position(list_item);
   GtkWidget *list_view = gtk_widget_get_ancestor(button, GTK_TYPE_LIST_VIEW);
   OmniStringListData *list = list_view ? (OmniStringListData *)g_object_get_data(G_OBJECT(list_view), "omni-string-list-data") : NULL;
@@ -4003,6 +4154,9 @@ static void on_string_list_bind(GtkSignalListItemFactory *factory, GtkListItem *
   int32_t count = list && list->visible_indices ? list->visible_count : (list ? list->count : 0);
   gboolean native_accessible = count <= OMNI_NATIVE_ACCESSIBILITY_ROW_UPDATE_LIMIT;
 
+  const char *icon = list && list->icons && original >= 0 && original < list->count ? list->icons[original] : NULL;
+  gtk_widget_set_visible(image, icon != NULL);
+  if (icon) gtk_image_set_from_icon_name(GTK_IMAGE(image), icon);
   gtk_label_set_text(GTK_LABEL(label), text ? text : "");
   omni_label_apply_font(GTK_LABEL(label), font_size, font_weight, font_italic != 0);
   omni_widget_replace_css_classes(label, "omni-row-css-classes", css_classes);
@@ -4119,9 +4273,9 @@ static void on_sidebar_list_setup(GtkSignalListItemFactory *factory, GtkListItem
   gtk_widget_add_css_class(disclosure_button, "omni-sidebar-disclosure-button");
   gtk_widget_set_focus_on_click(disclosure_button, TRUE);
   g_signal_connect(disclosure_button, "clicked", G_CALLBACK(on_sidebar_disclosure_clicked), NULL);
-  GtkWidget *disclosure = gtk_label_new("");
+  GtkWidget *disclosure = gtk_image_new();
   gtk_widget_add_css_class(disclosure, "omni-sidebar-disclosure");
-  gtk_label_set_xalign(GTK_LABEL(disclosure), 0.5f);
+  gtk_image_set_pixel_size(GTK_IMAGE(disclosure), 12);
   gtk_button_set_child(GTK_BUTTON(disclosure_button), disclosure);
   gtk_box_append(GTK_BOX(box), disclosure_button);
 
@@ -4145,7 +4299,7 @@ static void on_sidebar_list_bind(GtkSignalListItemFactory *factory, GtkListItem 
   GtkWidget *disclosure_button = gtk_widget_get_first_child(box);
   GtkWidget *button = disclosure_button ? gtk_widget_get_next_sibling(disclosure_button) : NULL;
   GtkWidget *disclosure = GTK_IS_BUTTON(disclosure_button) ? gtk_button_get_child(GTK_BUTTON(disclosure_button)) : NULL;
-  if (!GTK_IS_BUTTON(disclosure_button) || !GTK_IS_BUTTON(button) || !GTK_IS_LABEL(disclosure)) return;
+  if (!GTK_IS_BUTTON(disclosure_button) || !GTK_IS_BUTTON(button) || !GTK_IS_IMAGE(disclosure)) return;
 
   guint position = gtk_list_item_get_position(list_item);
   OmniStringListData *list = (OmniStringListData *)data;
@@ -4169,7 +4323,7 @@ static void on_sidebar_list_bind(GtkSignalListItemFactory *factory, GtkListItem 
 
   gtk_widget_set_margin_start(box, depth * 16);
   gtk_widget_set_visible(disclosure_button, has_children);
-  gtk_label_set_text(GTK_LABEL(disclosure), has_children ? (list->collapsed && list->collapsed[original] ? "▸" : "▾") : "");
+  gtk_image_set_from_icon_name(GTK_IMAGE(disclosure), list->collapsed && list->collapsed[original] ? "pan-end-symbolic" : "pan-down-symbolic");
   omni_sidebar_content_set_text(button, text ? text : "", font_size, font_weight, font_italic != 0, css_classes);
   if (native_accessible) {
     gtk_list_item_set_accessible_label(list_item, text ? text : "");
@@ -4483,12 +4637,28 @@ static gboolean omni_known_resource_symbolic_icon(const char *name) {
 }
 
 static const char *omni_available_symbolic_icon(const char *first, const char *second, const char *third) {
+  static GHashTable *cache = NULL;
+  static GtkIconTheme *cached_theme = NULL;
   const char *candidates[] = { first, second, third, NULL };
   GdkDisplay *display = gdk_display_get_default();
   GtkIconTheme *theme = display ? gtk_icon_theme_get_for_display(display) : NULL;
+  if (theme != cached_theme) {
+    if (cache) g_hash_table_remove_all(cache);
+    cached_theme = theme;
+  }
+  if (!cache) {
+    cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  }
   for (const char **candidate = candidates; candidate && *candidate; candidate++) {
     if (!*candidate || !(*candidate)[0]) continue;
-    if (!theme || gtk_icon_theme_has_icon(theme, *candidate) || omni_known_resource_symbolic_icon(*candidate)) {
+    if (!theme) return *candidate;
+    int state = GPOINTER_TO_INT(g_hash_table_lookup(cache, *candidate));
+    if (state == 0) {
+      gboolean available = gtk_icon_theme_has_icon(theme, *candidate) || omni_known_resource_symbolic_icon(*candidate);
+      state = available ? 1 : 2;
+      g_hash_table_insert(cache, g_strdup(*candidate), GINT_TO_POINTER(state));
+    }
+    if (state == 1) {
       return *candidate;
     }
   }
@@ -4497,14 +4667,32 @@ static const char *omni_available_symbolic_icon(const char *first, const char *s
 
 static const char *omni_symbolic_icon_name_for_system_name(const char *system_name) {
   if (!system_name || !system_name[0]) return NULL;
+  if (strstr(system_name, "arrow.turn") || strstr(system_name, "arrowshape.turn")) return omni_available_symbolic_icon("go-jump-symbolic", "go-next-symbolic", NULL);
+  if (strstr(system_name, "key.")) return omni_available_symbolic_icon("changes-prevent-symbolic", "security-high-symbolic", NULL);
+  if (strstr(system_name, "stack.3d")) return omni_available_symbolic_icon("view-grid-symbolic", "view-list-symbolic", NULL);
+  if (strstr(system_name, "brain")) return omni_available_symbolic_icon("applications-science-symbolic", "system-run-symbolic", NULL);
+  if (strstr(system_name, "speedometer")) return omni_available_symbolic_icon("utilities-system-monitor-symbolic", "system-run-symbolic", NULL);
+  if (strstr(system_name, "circlepath")) return omni_available_symbolic_icon("view-refresh-symbolic", NULL, NULL);
+  if (strstr(system_name, "bubble") || strstr(system_name, "message")) return omni_available_symbolic_icon("chat-message-new-symbolic", "mail-message-new-symbolic", NULL);
+  if (strstr(system_name, "branch") || strstr(system_name, "point.3") || strstr(system_name, "hierarchy")) return omni_available_symbolic_icon("vcs-branch-symbolic", "view-list-bullet-symbolic", NULL);
+  if (strstr(system_name, "lightbulb") || strstr(system_name, "wand.")) return omni_available_symbolic_icon("dialog-information-symbolic", "help-hint-symbolic", NULL);
+  if (strstr(system_name, "sparkle") || strstr(system_name, "bolt")) return omni_available_symbolic_icon("starred-symbolic", "emblem-system-symbolic", NULL);
+  if (strstr(system_name, "shield") || strstr(system_name, "lock.")) return omni_available_symbolic_icon("security-high-symbolic", "changes-prevent-symbolic", NULL);
+  if (strstr(system_name, "paperplane")) return omni_available_symbolic_icon("mail-send-symbolic", "document-send-symbolic", NULL);
+  if (strstr(system_name, "paperclip")) return omni_available_symbolic_icon("mail-attachment-symbolic", "insert-image-symbolic", NULL);
+  if (strstr(system_name, "desktopcomputer") || strstr(system_name, "laptopcomputer") || strstr(system_name, "macbook")) return omni_available_symbolic_icon("computer-symbolic", "video-display-symbolic", NULL);
+  if (strstr(system_name, "questionmark")) return omni_available_symbolic_icon("help-about-symbolic", "dialog-information-symbolic", NULL);
+  if (strstr(system_name, "server.rack")) return omni_available_symbolic_icon("network-server-symbolic", "computer-symbolic", NULL);
+  if (strstr(system_name, "square.and.pencil")) return omni_available_symbolic_icon("document-edit-symbolic", "mail-message-new-symbolic", NULL);
+  if (strstr(system_name, "doc.on.doc")) return omni_available_symbolic_icon("edit-copy-symbolic", NULL, NULL);
   if (strcmp(system_name, "checkmark") == 0 || strcmp(system_name, "checkmark.circle") == 0 || strcmp(system_name, "checkmark.circle.fill") == 0) return omni_available_symbolic_icon("object-select-symbolic", "adw-entry-apply-symbolic", "check-symbolic");
   if (strcmp(system_name, "xmark") == 0 || strcmp(system_name, "xmark.circle") == 0 || strcmp(system_name, "xmark.circle.fill") == 0) return omni_available_symbolic_icon("window-close-symbolic", "edit-clear-symbolic", NULL);
   if (strcmp(system_name, "plus") == 0 || strcmp(system_name, "plus.circle") == 0) return omni_available_symbolic_icon("list-add-symbolic", "adw-tab-new-symbolic", NULL);
   if (strcmp(system_name, "minus") == 0 || strcmp(system_name, "minus.circle") == 0) return omni_available_symbolic_icon("list-remove-symbolic", NULL, NULL);
-  if (strcmp(system_name, "gear") == 0 || strcmp(system_name, "gearshape") == 0) return omni_available_symbolic_icon("emblem-system-symbolic", "system-run-symbolic", NULL);
+  if (strcmp(system_name, "gearshape.fill") == 0 || strcmp(system_name, "gear") == 0 || strcmp(system_name, "gearshape") == 0) return omni_available_symbolic_icon("emblem-system-symbolic", "system-run-symbolic", NULL);
   if (strcmp(system_name, "star") == 0 || strcmp(system_name, "star.fill") == 0) return omni_available_symbolic_icon("starred-symbolic", NULL, NULL);
   if (strcmp(system_name, "trash") == 0) return omni_available_symbolic_icon("user-trash-symbolic", "edit-delete-symbolic", NULL);
-  if (strcmp(system_name, "pencil") == 0) return omni_available_symbolic_icon("adw-entry-edit-symbolic", NULL, NULL);
+  if (strcmp(system_name, "pencil") == 0 || strcmp(system_name, "pencil.line") == 0) return omni_available_symbolic_icon("adw-entry-edit-symbolic", "document-edit-symbolic", NULL);
   if (strcmp(system_name, "magnifyingglass") == 0 || strcmp(system_name, "magnifyingglass.circle") == 0 || strcmp(system_name, "magnifyingglass.circle.fill") == 0 || strcmp(system_name, "doc.text.magnifyingglass") == 0) return omni_available_symbolic_icon("system-search-symbolic", "edit-find-symbolic", NULL);
   if (strcmp(system_name, "arrow.left") == 0 || strcmp(system_name, "chevron.left") == 0) return omni_available_symbolic_icon("go-previous-symbolic", "pan-start-symbolic", NULL);
   if (strcmp(system_name, "arrow.right") == 0 || strcmp(system_name, "chevron.right") == 0) return omni_available_symbolic_icon("go-next-symbolic", "pan-end-symbolic", NULL);
@@ -4512,7 +4700,7 @@ static const char *omni_symbolic_icon_name_for_system_name(const char *system_na
   if (strcmp(system_name, "arrow.down") == 0 || strcmp(system_name, "chevron.down") == 0) return omni_available_symbolic_icon("go-down-symbolic", "pan-down-symbolic", NULL);
   if (strcmp(system_name, "arrow.clockwise") == 0) return omni_available_symbolic_icon("view-refresh-symbolic", "adw-rotate-cw-symbolic", NULL);
   if (strcmp(system_name, "house") == 0 || strcmp(system_name, "house.fill") == 0) return omni_available_symbolic_icon("user-home-symbolic", NULL, NULL);
-  if (strcmp(system_name, "person") == 0 || strcmp(system_name, "person.fill") == 0) return omni_available_symbolic_icon("adw-avatar-default-symbolic", NULL, NULL);
+  if (strcmp(system_name, "person.2.fill") == 0 || strcmp(system_name, "person") == 0 || strcmp(system_name, "person.fill") == 0) return omni_available_symbolic_icon("adw-avatar-default-symbolic", NULL, NULL);
   if (strcmp(system_name, "envelope") == 0 || strcmp(system_name, "envelope.fill") == 0) return omni_available_symbolic_icon("adw-mail-send-symbolic", NULL, NULL);
   if (strcmp(system_name, "terminal") == 0 || strcmp(system_name, "terminal.fill") == 0) return omni_available_symbolic_icon("application-x-executable-symbolic", "system-run-symbolic", NULL);
   if (strcmp(system_name, "doc") == 0 || strcmp(system_name, "doc.fill") == 0 || strcmp(system_name, "doc.text") == 0 || strcmp(system_name, "doc.richtext") == 0 || strcmp(system_name, "doc.plaintext") == 0 || strcmp(system_name, "doc.plaintext.fill") == 0 || strcmp(system_name, "book") == 0 || strcmp(system_name, "book.closed") == 0 || strcmp(system_name, "book.closed.fill") == 0 || strcmp(system_name, "text.book.closed") == 0 || strcmp(system_name, "text.book.closed.fill") == 0) return omni_available_symbolic_icon("text-x-generic-symbolic", "document-open-symbolic", "emblem-documents-symbolic");
@@ -4539,9 +4727,8 @@ static const char *omni_symbolic_icon_name_for_system_name(const char *system_na
   if (strcmp(system_name, "rectangle.split.2x1") == 0) return omni_available_symbolic_icon("widget-split-views-symbolic", "view-grid-symbolic", NULL);
   if (strcmp(system_name, "rectangle.stack.badge.clock") == 0 || strcmp(system_name, "sparkles.rectangle.stack.fill") == 0) return omni_available_symbolic_icon("document-open-recent-symbolic", "view-grid-symbolic", NULL);
   if (strcmp(system_name, "rectangle.portrait.and.arrow.right") == 0) return omni_available_symbolic_icon("go-jump-symbolic", "adw-external-link-symbolic", NULL);
-  if (strcmp(system_name, "arrow.triangle.branch") == 0) return omni_available_symbolic_icon("vcs-branch-symbolic", "view-branch-symbolic", NULL);
   if (strcmp(system_name, "shield") == 0 || strcmp(system_name, "shield.fill") == 0 || strcmp(system_name, "shield.checkered") == 0 || strcmp(system_name, "lock.shield") == 0 || strcmp(system_name, "lock.shield.fill") == 0 || strcmp(system_name, "checkmark.shield") == 0 || strcmp(system_name, "checkmark.shield.fill") == 0 || strcmp(system_name, "exclamationmark.shield") == 0 || strcmp(system_name, "exclamationmark.shield.fill") == 0 || strcmp(system_name, "bolt.shield") == 0) return omni_available_symbolic_icon("security-high-symbolic", "changes-prevent-symbolic", "dialog-password-symbolic");
-  if (strcmp(system_name, "ellipsis.circle") == 0 || strcmp(system_name, "ellipsis.circle.fill") == 0) return omni_available_symbolic_icon("view-more-symbolic", NULL, NULL);
+  if (strcmp(system_name, "ellipsis") == 0 || strcmp(system_name, "ellipsis.circle") == 0 || strcmp(system_name, "ellipsis.circle.fill") == 0) return omni_available_symbolic_icon("view-more-symbolic", NULL, NULL);
   return NULL;
 }
 
@@ -4963,11 +5150,11 @@ static void omni_entry_commit_text_now(GtkWidget *widget) {
   OmniAdwApp *app = (OmniAdwApp *)g_object_get_data(G_OBJECT(widget), "omni-app");
   int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "omni-action-id"));
   if (!app || !app->text_callback || action_id <= 0) return;
-  const char *pending = (const char *)g_object_get_data(G_OBJECT(widget), "omni-pending-text-value");
-  const char *text = pending ? pending : gtk_editable_get_text(GTK_EDITABLE(widget));
-  if (!text) text = "";
-  app->text_callback(action_id, text, app->context);
-  g_object_set_data(G_OBJECT(widget), "omni-pending-text-value", NULL);
+  // The callback may synchronously replace this widget or schedule another edit.
+  char *text = g_object_steal_data(G_OBJECT(widget), "omni-pending-text-value");
+  if (!text) text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(widget)));
+  app->text_callback(action_id, text ? text : "", app->context);
+  g_free(text);
 }
 
 static GtkWidget *omni_entry_widget_for_editable(GtkEditable *editable) {
@@ -5087,6 +5274,7 @@ static void on_entry_activate(GtkEntry *entry, gpointer data) {
 
 static void on_text_buffer_changed(GtkTextBuffer *buffer, gpointer data) {
   GtkWidget *text_view = GTK_WIDGET(data);
+  if (g_object_get_data(G_OBJECT(text_view), "omni-updating") != NULL) return;
   OmniAdwApp *app = (OmniAdwApp *)g_object_get_data(G_OBJECT(text_view), "omni-app");
   int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(text_view), "omni-action-id"));
   if (!app || !app->text_callback) return;
@@ -5148,6 +5336,7 @@ gboolean omni_adw_app_handle_macos_text_input(void *app_ptr, const char *charact
   if (action_id > 0) app->focused_action_id = action_id;
 
   GtkEditable *editable = GTK_EDITABLE(native_text);
+  gtk_editable_delete_selection(editable);
   int position = gtk_editable_get_position(editable);
   if (position < 0) position = (int)g_utf8_strlen(gtk_editable_get_text(editable), -1);
   gtk_editable_insert_text(editable, characters, -1, &position);
@@ -5172,7 +5361,8 @@ static void omni_app_commit_active_text(OmniAdwApp *app) {
   if (!app) return;
   GtkWidget *native_text = app_focused_native_text_widget(app);
   if (!native_text) native_text = app_modal_native_text_widget(app);
-  if (native_text && GTK_IS_ENTRY(native_text)) {
+  if (native_text && GTK_IS_ENTRY(native_text) &&
+      g_object_get_data(G_OBJECT(native_text), "omni-pending-text-source")) {
     omni_entry_commit_text_now(native_text);
   }
 }
@@ -5200,7 +5390,11 @@ static gboolean handle_entry_readline_key(OmniAdwApp *app, GtkWidget *widget, gu
   switch (keyval) {
     case GDK_KEY_a:
     case GDK_KEY_A:
+#ifdef __linux__
+      gtk_editable_select_region(editable, 0, -1);
+#else
       gtk_editable_set_position(editable, 0);
+#endif
       return TRUE;
     case GDK_KEY_e:
     case GDK_KEY_E:
@@ -5239,11 +5433,14 @@ static gboolean omni_entry_insert_printable_key(GtkWidget *widget, guint keyval,
   text[length] = '\0';
 
   GtkEditable *editable = GTK_EDITABLE(widget);
+  gtk_editable_delete_selection(editable);
   int position = gtk_editable_get_position(editable);
   if (position < 0) position = (int)g_utf8_strlen(gtk_editable_get_text(editable), -1);
   gtk_editable_insert_text(editable, text, length, &position);
   gtk_editable_set_position(editable, position);
-  gtk_widget_grab_focus(widget);
+  // Grabbing focus normally selects the entire entry, replacing the previous
+  // characters when the modal fallback handles the next key.
+  gtk_entry_grab_focus_without_selecting(GTK_ENTRY(widget));
   return TRUE;
 }
 
@@ -5269,6 +5466,10 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
   OmniAdwApp *app = (OmniAdwApp *)data;
   if (!app || !app->key_callback) return FALSE;
   (void)keycode;
+
+  if (keyval == GDK_KEY_Escape && app->modal_dialog && adw_dialog_get_can_close(app->modal_dialog)) {
+    return adw_dialog_close(app->modal_dialog);
+  }
 
   if (!omni_adw_is_modifier_key(keyval) &&
       (state & (GDK_META_MASK | GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SUPER_MASK)) == 0) {
@@ -5317,6 +5518,18 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
     return TRUE;
   }
 
+  gboolean focus_location = (keyval == GDK_KEY_l && !(state & GDK_ALT_MASK)) ||
+                            (keyval == GDK_KEY_f && (state & GDK_ALT_MASK));
+  if (focus_location && (state & (GDK_META_MASK | GDK_CONTROL_MASK)) &&
+      !(state & GDK_SHIFT_MASK) && !app->modal_accessibility_root &&
+      app->window && gtk_window_is_active(GTK_WINDOW(app->window))) {
+    GtkWidget *address = find_widget_for_name(app->window, "url-field");
+    if (GTK_IS_ENTRY(address) && gtk_widget_grab_focus(address)) {
+      gtk_editable_select_region(GTK_EDITABLE(address), 0, -1);
+      return TRUE;
+    }
+  }
+
   if ((state & (GDK_META_MASK | GDK_CONTROL_MASK)) != 0 && keyval == GDK_KEY_comma) {
     request_settings_refresh_and_present(app);
     return TRUE;
@@ -5362,6 +5575,9 @@ static gboolean on_key_pressed(GtkEventControllerKey *controller, guint keyval, 
   }
 
   if (keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) {
+    GtkWidget *target = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+    GtkRoot *root = target ? gtk_widget_get_root(target) : NULL;
+    if (root && GTK_IS_BUTTON(gtk_root_get_focus(root))) return FALSE;
     omni_dispatch_key_callback(app, app->focused_action_id > 0 ? app->focused_action_id : 0, 7, 0);
     omni_flush_pending_ui(app);
     return TRUE;
@@ -5537,8 +5753,58 @@ static gboolean on_window_scroll(GtkEventControllerScroll *controller, double dx
   return omni_adw_dispatch_native_event(app, OMNI_ADW_EVENT_SCROLL_WHEEL, dx, dy, 0, state, 0);
 }
 
-static void wire_actions(GtkWidget *widget, OmniAdwApp *app) {
+static void omni_app_index_widget(OmniAdwApp *app, GtkWidget *widget) {
+  if (!app || !widget) return;
+  if (app->widgets_by_name) {
+    const char *leaf_name = (const char *)g_object_get_data(G_OBJECT(widget), "omni-leaf-name");
+    if (leaf_name && leaf_name[0]) {
+      g_hash_table_replace(app->widgets_by_name, g_strdup(leaf_name), widget);
+      const char *widget_name = gtk_widget_get_name(widget);
+      if (widget_name && widget_name[0] && strcmp(widget_name, leaf_name) != 0) {
+        g_hash_table_replace(app->widgets_by_name, g_strdup(widget_name), widget);
+      }
+    }
+  }
+  if (app->widgets_by_action_id) {
+    int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "omni-action-id"));
+    if (action_id > 0) {
+      g_hash_table_replace(app->widgets_by_action_id, GINT_TO_POINTER(action_id), widget);
+    }
+  }
+}
+
+static void omni_app_unindex_subtree(OmniAdwApp *app, GtkWidget *widget) {
+  if (!app || !widget) return;
+  if (app->widgets_by_name) {
+    const char *leaf_name = (const char *)g_object_get_data(G_OBJECT(widget), "omni-leaf-name");
+    if (leaf_name && leaf_name[0]) {
+      if (g_hash_table_lookup(app->widgets_by_name, leaf_name) == widget) {
+        g_hash_table_remove(app->widgets_by_name, leaf_name);
+      }
+      const char *widget_name = gtk_widget_get_name(widget);
+      if (widget_name && widget_name[0] && g_hash_table_lookup(app->widgets_by_name, widget_name) == widget) {
+        g_hash_table_remove(app->widgets_by_name, widget_name);
+      }
+    }
+  }
+  if (app->widgets_by_action_id) {
+    int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "omni-action-id"));
+    if (action_id > 0 && g_hash_table_lookup(app->widgets_by_action_id, GINT_TO_POINTER(action_id)) == widget) {
+      g_hash_table_remove(app->widgets_by_action_id, GINT_TO_POINTER(action_id));
+    }
+  }
+  GtkWidget *child = gtk_widget_get_first_child(widget);
+  while (child) {
+    omni_app_unindex_subtree(app, child);
+    child = gtk_widget_get_next_sibling(child);
+  }
+}
+
+static void wire_actions_scoped(GtkWidget *widget, OmniAdwApp *app, gboolean index_in_main) {
   if (!widget) return;
+  if (index_in_main) {
+    omni_app_index_widget(app, widget);
+  }
   if (GPOINTER_TO_INT(g_object_get_data(G_OBJECT(widget), "omni-action-id")) > 0 || g_object_get_data(G_OBJECT(widget), "omni-context-menu-popover") != NULL || GTK_IS_BUTTON(widget) || GTK_IS_CHECK_BUTTON(widget) || GTK_IS_ENTRY(widget) || GTK_IS_TEXT_VIEW(widget) || GTK_IS_DROP_DOWN(widget) || GTK_IS_COLOR_BUTTON(widget) || GTK_IS_MENU_BUTTON(widget) || GTK_IS_SCALE(widget) || GTK_IS_SPIN_BUTTON(widget) || GTK_IS_CALENDAR(widget) || GTK_IS_LIST_VIEW(widget) || GTK_IS_LIST_BOX(widget) || ADW_IS_ACTION_ROW(widget) || ADW_IS_EXPANDER_ROW(widget) || ADW_IS_SWITCH_ROW(widget)) {
     g_object_set_data(G_OBJECT(widget), "omni-app", app);
   }
@@ -5547,6 +5813,14 @@ static void wire_actions(GtkWidget *widget, OmniAdwApp *app) {
   }
   if (ADW_IS_OVERLAY_SPLIT_VIEW(widget)) {
     app->active_split_view = widget;
+    for (GtkWidget *ancestor = widget; ancestor; ancestor = gtk_widget_get_parent(ancestor)) {
+      if (!gtk_widget_has_css_class(ancestor, "omni-reader")) continue;
+      AdwOverlaySplitView *split = ADW_OVERLAY_SPLIT_VIEW(widget);
+      adw_overlay_split_view_set_min_sidebar_width(split, 210);
+      adw_overlay_split_view_set_max_sidebar_width(split, 320);
+      adw_overlay_split_view_set_sidebar_width_fraction(split, 0.235);
+      break;
+    }
     adw_overlay_split_view_set_show_sidebar(ADW_OVERLAY_SPLIT_VIEW(widget), app->sidebar_show_sidebar);
     if (!g_object_get_data(G_OBJECT(widget), "omni-sidebar-notify-installed")) {
       g_signal_connect(widget, "notify::show-sidebar", G_CALLBACK(on_split_show_sidebar_notify), app);
@@ -5556,8 +5830,8 @@ static void wire_actions(GtkWidget *widget, OmniAdwApp *app) {
   if (GTK_IS_MENU_BUTTON(widget)) {
     GtkPopover *popover = gtk_menu_button_get_popover(GTK_MENU_BUTTON(widget));
     if (popover) {
-      wire_actions(GTK_WIDGET(popover), app);
-      wire_actions(gtk_popover_get_child(popover), app);
+      wire_actions_scoped(GTK_WIDGET(popover), app, index_in_main);
+      wire_actions_scoped(gtk_popover_get_child(popover), app, index_in_main);
     }
   }
   if ((GTK_IS_ENTRY(widget) || GTK_IS_TEXT_VIEW(widget)) && !g_object_get_data(G_OBJECT(widget), "omni-focus-controller-installed")) {
@@ -5590,9 +5864,13 @@ static void wire_actions(GtkWidget *widget, OmniAdwApp *app) {
   }
   GtkWidget *child = gtk_widget_get_first_child(widget);
   while (child) {
-    wire_actions(child, app);
+    wire_actions_scoped(child, app, index_in_main);
     child = gtk_widget_get_next_sibling(child);
   }
+}
+
+static void wire_actions(GtkWidget *widget, OmniAdwApp *app) {
+  wire_actions_scoped(widget, app, FALSE);
 }
 
 static GtkWidget *find_widget_for_action(GtkWidget *widget, int32_t action_id) {
@@ -5613,6 +5891,8 @@ static GtkWidget *find_widget_for_name(GtkWidget *widget, const char *name) {
   if (!widget || !name || !name[0]) return NULL;
   const char *widget_name = gtk_widget_get_name(widget);
   if (widget_name && strcmp(widget_name, name) == 0) return widget;
+  const char *leaf_name = g_object_get_data(G_OBJECT(widget), "omni-leaf-name");
+  if (leaf_name && strcmp(leaf_name, name) == 0) return widget;
 
   GtkWidget *child = gtk_widget_get_first_child(widget);
   while (child) {
@@ -6615,6 +6895,8 @@ OmniAdwApp *omni_adw_app_new(const char *app_id, const char *title, omni_adw_act
   app->default_height = 760;
   app->sidebar_show_sidebar = TRUE;
   app->sidebar_collapsed_items = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  app->widgets_by_name = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+  app->widgets_by_action_id = g_hash_table_new(g_direct_hash, g_direct_equal);
   app->tab_count = 1;
   app->active_tab = 0;
   app->application = adw_application_new(app_id ? app_id : "dev.omnikit.OmniUIAdwaita", G_APPLICATION_DEFAULT_FLAGS);
@@ -6655,13 +6937,41 @@ void omni_adw_app_share_url(OmniAdwApp *app, const char *url) {
   }
 #endif
   if (app->window) {
-    gtk_show_uri(GTK_WINDOW(app->window), url, GDK_CURRENT_TIME);
+    GtkUriLauncher *launcher = gtk_uri_launcher_new(url);
+    gtk_uri_launcher_launch(launcher, GTK_WINDOW(app->window), NULL, NULL, NULL);
+    g_object_unref(launcher);
   }
+}
+
+// GTK owns the selection while the app runs. Never call GDK from a worker thread.
+static GdkClipboard *omni_adw_current_clipboard(void) {
+  if (!g_main_context_is_owner(g_main_context_default())) return NULL;
+  GdkDisplay *display = gdk_display_get_default();
+  return display ? gdk_display_get_clipboard(display) : NULL;
+}
+
+int32_t omni_adw_clipboard_set_text(const char *text) {
+  GdkClipboard *clipboard = omni_adw_current_clipboard();
+  if (!clipboard || !text) return 0;
+  gdk_clipboard_set_text(clipboard, text);
+  return 1;
+}
+
+int32_t omni_adw_clipboard_is_local(void) {
+  GdkClipboard *clipboard = omni_adw_current_clipboard();
+  return clipboard && gdk_clipboard_is_local(clipboard);
 }
 
 int32_t omni_adw_app_run(OmniAdwApp *app, int32_t argc, char **argv) {
   if (!app) return 1;
-  return g_application_run(G_APPLICATION(app->application), argc, argv);
+#if defined(__APPLE__)
+  omni_macos_text_input_install(app);
+#endif
+  int result = g_application_run(G_APPLICATION(app->application), argc, argv);
+#if defined(__APPLE__)
+  omni_macos_text_input_uninstall(app);
+#endif
+  return result;
 }
 
 void omni_adw_app_set_event_callback(OmniAdwApp *app, omni_adw_event_callback event_callback) {
@@ -6695,6 +7005,30 @@ uint32_t omni_adw_app_add_tick_callback(OmniAdwApp *app, int32_t interval_ms, om
       free);
 }
 
+static gboolean omni_adw_idle_bridge_fire(gpointer data) {
+  OmniAdwTickBridge *bridge = (OmniAdwTickBridge *)data;
+  if (bridge && bridge->callback) bridge->callback(bridge->context);
+  return G_SOURCE_REMOVE;
+}
+
+uint32_t omni_adw_app_schedule_idle(OmniAdwApp *app, omni_adw_tick_callback callback, void *context) {
+  (void)app;
+  if (!callback) return 0;
+  OmniAdwTickBridge *bridge = calloc(1, sizeof(OmniAdwTickBridge));
+  if (!bridge) return 0;
+  bridge->callback = callback;
+  bridge->context = context;
+  return g_idle_add_full(
+      G_PRIORITY_HIGH_IDLE + 20,
+      omni_adw_idle_bridge_fire,
+      bridge,
+      free);
+}
+
+int32_t omni_adw_app_is_active(OmniAdwApp *app) {
+  return (app && app->header != NULL) ? 1 : 0;
+}
+
 void omni_adw_app_remove_tick_callback(uint32_t source_id) {
   if (source_id != 0) g_source_remove((guint)source_id);
 }
@@ -6707,8 +7041,14 @@ void omni_adw_app_free(OmniAdwApp *app) {
   if (app->modal_dialog) adw_dialog_force_close(app->modal_dialog);
   if (app->settings_window) gtk_window_destroy(GTK_WINDOW(app->settings_window));
   if (app->app_menu_button) g_object_unref(app->app_menu_button);
-  if (app->application) g_object_unref(app->application);
+  if (app->application) {
+    GList *windows = gtk_application_get_windows(GTK_APPLICATION(app->application));
+    if (g_list_find(windows, app->window)) gtk_window_destroy(GTK_WINDOW(app->window));
+    g_object_unref(app->application);
+  }
   if (app->sidebar_collapsed_items) g_hash_table_destroy(app->sidebar_collapsed_items);
+  if (app->widgets_by_name) g_hash_table_destroy(app->widgets_by_name);
+  if (app->widgets_by_action_id) g_hash_table_destroy(app->widgets_by_action_id);
   free(app->title);
   free(app->header_entry_placeholder);
   free(app->header_entry_text);
@@ -6777,9 +7117,17 @@ static void omni_clear_header_action_box(GtkWidget *box) {
   }
 }
 
-static GtkWidget *omni_create_header_action_button(OmniAdwApp *app, const char *label, int32_t action_id, gboolean selected, const char *description) {
+static GtkWidget *omni_segment_button(GtkWidget *group, gboolean selected) {
+  GtkWidget *button = gtk_toggle_button_new();
+  GtkWidget *first = gtk_widget_get_first_child(group);
+  if (first) gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(button), GTK_TOGGLE_BUTTON(first));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), selected);
+  return button;
+}
+
+static GtkWidget *omni_create_header_action_button(OmniAdwApp *app, const char *label, int32_t action_id, GtkWidget *group, gboolean selected) {
   if (!app || !label || !label[0]) return NULL;
-  GtkWidget *button = gtk_button_new();
+  GtkWidget *button = group ? omni_segment_button(group, selected) : gtk_button_new();
   const char *icon_name = omni_symbolic_icon_name_for_label(label);
   const char *accessible = omni_accessible_label_for_symbolic_label(label);
   if (icon_name) {
@@ -6793,11 +7141,7 @@ static GtkWidget *omni_create_header_action_button(OmniAdwApp *app, const char *
   gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
   gtk_widget_set_tooltip_text(button, accessible ? accessible : label);
   omni_accessible_label(button, accessible ? accessible : label);
-  omni_accessible_description(button, description ? description : "Toolbar action");
-  if (selected) {
-    gtk_widget_add_css_class(button, "omni-selected-segment");
-    omni_accessible_set_selected(button, TRUE);
-  }
+  omni_accessible_description(button, group ? "Segmented control item" : "Toolbar action");
   if (action_id > 0) {
     g_object_set_data(G_OBJECT(button), "omni-app", app);
     g_object_set_data(G_OBJECT(button), "omni-action-id", GINT_TO_POINTER(action_id));
@@ -6809,10 +7153,24 @@ static GtkWidget *omni_create_header_action_button(OmniAdwApp *app, const char *
   return button;
 }
 
-static void omni_append_header_action(GtkWidget *box, OmniAdwApp *app, const char *label, int32_t action_id) {
+static void omni_append_header_action(GtkWidget *box, OmniAdwApp *app, const char *label, const char *symbol, int32_t action_id) {
   if (!box) return;
-  GtkWidget *button = omni_create_header_action_button(app, label, action_id, FALSE, "Toolbar action");
+  GtkWidget *button = omni_create_header_action_button(app, label, action_id, NULL, FALSE);
   if (!button) return;
+  const char *icon = omni_symbolic_icon_name_for_system_name(symbol);
+  if (icon && !gtk_button_get_icon_name(GTK_BUTTON(button))) {
+    if (!g_strcmp0(symbol, "ellipsis") || !g_strcmp0(symbol, "lightbulb") ||
+        g_str_has_prefix(symbol, "wand.") || g_str_has_prefix(symbol, "sparkle")) {
+      gtk_button_set_icon_name(GTK_BUTTON(button), icon);
+      gtk_widget_add_css_class(button, "omni-icon-button");
+    } else {
+      GtkWidget *content = adw_button_content_new();
+      adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(content), icon);
+      adw_button_content_set_label(ADW_BUTTON_CONTENT(content), label);
+      gtk_button_set_child(GTK_BUTTON(button), content);
+      gtk_widget_add_css_class(button, "omni-toolbar-pill");
+    }
+  }
   gtk_box_append(GTK_BOX(box), button);
 }
 
@@ -6834,7 +7192,7 @@ static int32_t omni_append_header_segmented_actions(GtkWidget *box, OmniAdwApp *
     const char *label = labels ? labels[i] : NULL;
     int32_t action_id = action_ids ? action_ids[i] : 0;
     gboolean selected = (style & OMNI_HEADER_ACTION_SELECTED) != 0;
-    GtkWidget *button = omni_create_header_action_button(app, label, action_id, selected, selected ? "Selected segmented control item" : "Segmented control item");
+    GtkWidget *button = omni_create_header_action_button(app, label, action_id, group, selected);
     if (button) {
       gtk_box_append(GTK_BOX(group), button);
       appended++;
@@ -6850,8 +7208,28 @@ static int32_t omni_append_header_segmented_actions(GtkWidget *box, OmniAdwApp *
 }
 
 void omni_adw_app_set_header_actions(OmniAdwApp *app, const char **labels, const int32_t *action_ids, const int32_t *placements, const int32_t *styles, int32_t count) {
+  omni_adw_app_set_header_actions_with_symbols(app, labels, NULL, action_ids, placements, styles, count);
+}
+
+void omni_adw_app_set_header_actions_with_symbols(OmniAdwApp *app, const char **labels, const char **symbols, const int32_t *action_ids, const int32_t *placements, const int32_t *styles, int32_t count) {
   if (!app) return;
-  if (app->header) ensure_header_title_widget(app);
+  // The first semantic snapshot precedes activation. Cache only after
+  // the header exists and include native status items in the comparison.
+  if (!app->header) return;
+  ensure_header_title_widget(app);
+  GString *key = g_string_new(NULL);
+  for (int32_t i = 0; i < count; i++) {
+    const char *label = labels && labels[i] ? labels[i] : "";
+    g_string_append_printf(key, "%d:%d:%d:%zu:%s", action_ids ? action_ids[i] : 0,
+                           placements ? placements[i] : 1, styles ? styles[i] : 0, strlen(label), label);
+    const char *symbol = symbols && symbols[i] ? symbols[i] : "";
+    g_string_append_printf(key, ":%zu:%s", strlen(symbol), symbol);
+  }
+  if (g_strcmp0(g_object_get_data(G_OBJECT(app->header), "omni-header-actions"), key->str) == 0) {
+    g_string_free(key, TRUE);
+    return;
+  }
+  g_object_set_data_full(G_OBJECT(app->header), "omni-header-actions", g_string_free(key, FALSE), g_free);
   omni_clear_header_action_box(app->header_start_actions);
   omni_clear_header_action_box(app->header_end_actions);
   int32_t start_count = 0;
@@ -6873,10 +7251,10 @@ void omni_adw_app_set_header_actions(OmniAdwApp *app, const char **labels, const
       continue;
     }
     if (placement == 0) {
-      omni_append_header_action(app->header_start_actions, app, label, action_id);
+      omni_append_header_action(app->header_start_actions, app, label, symbols ? symbols[i] : NULL, action_id);
       start_count++;
     } else {
-      omni_append_header_action(app->header_end_actions, app, label, action_id);
+      omni_append_header_action(app->header_end_actions, app, label, symbols ? symbols[i] : NULL, action_id);
       end_count++;
     }
     i++;
@@ -6941,17 +7319,44 @@ void omni_adw_app_set_root(OmniAdwApp *app, OmniAdwNode *root) {
   omni_adw_app_set_root_focused(app, root, 0);
 }
 
+// A full snapshot can land between two keystrokes, before the debounce
+// fires. Transfer the pending edit only to the same logical entry.
+static void omni_transfer_entry_edit(GtkWidget *old, GtkWidget *next) {
+  if (!GTK_IS_ENTRY(old) || !GTK_IS_ENTRY(next) || old == next) return;
+  const char *leaf = g_object_get_data(G_OBJECT(old), "omni-leaf-name");
+  if (!leaf || g_strcmp0(leaf, g_object_get_data(G_OBJECT(next), "omni-leaf-name")) ||
+      g_object_get_data(G_OBJECT(old), "omni-action-id") != g_object_get_data(G_OBJECT(next), "omni-action-id") ||
+      gtk_entry_get_visibility(GTK_ENTRY(old)) != gtk_entry_get_visibility(GTK_ENTRY(next))) return;
+
+  const char *text = gtk_editable_get_text(GTK_EDITABLE(old));
+  if (g_object_get_data(G_OBJECT(old), "omni-pending-text-source")) {
+    omni_entry_cancel_pending_text_commit(old);
+    g_object_set_data(G_OBJECT(old), "omni-pending-text-value", NULL);
+    g_object_set_data(G_OBJECT(next), "omni-updating", GINT_TO_POINTER(1));
+    gtk_editable_set_text(GTK_EDITABLE(next), text);
+    g_object_set_data(G_OBJECT(next), "omni-updating", NULL);
+    omni_entry_schedule_text_commit(next);
+  }
+  if (strcmp(text, gtk_editable_get_text(GTK_EDITABLE(next))) != 0) return;
+  int start, end, cursor = gtk_editable_get_position(GTK_EDITABLE(old));
+  if (gtk_editable_get_selection_bounds(GTK_EDITABLE(old), &start, &end)) {
+    gtk_editable_select_region(GTK_EDITABLE(next), cursor == start ? end : start, cursor);
+  } else {
+    gtk_editable_set_position(GTK_EDITABLE(next), cursor);
+  }
+}
+
 void omni_adw_app_set_root_focused(OmniAdwApp *app, OmniAdwNode *root, int32_t focused_action_id) {
   if (!app || !root) return;
+  omni_transfer_entry_edit(app_focused_native_text_widget(app),
+                           find_widget_for_action(root->widget, focused_action_id));
   app->focused_action_id = focused_action_id;
   app->content = root->widget;
   omni_widget_expand(app->content, TRUE);
-  gtk_widget_set_margin_top(app->content, 0);
-  gtk_widget_set_margin_bottom(app->content, 0);
-  gtk_widget_set_margin_start(app->content, 0);
-  gtk_widget_set_margin_end(app->content, 0);
   app->active_split_view = NULL;
-  wire_actions(app->content, app);
+  if (app->widgets_by_name) g_hash_table_remove_all(app->widgets_by_name);
+  if (app->widgets_by_action_id) g_hash_table_remove_all(app->widgets_by_action_id);
+  wire_actions_scoped(app->content, app, TRUE);
   sync_sidebar_toggle(app);
   if (app->window) {
     gtk_window_set_focus(GTK_WINDOW(app->window), NULL);
@@ -6974,7 +7379,9 @@ void omni_adw_app_set_root_focused(OmniAdwApp *app, OmniAdwNode *root, int32_t f
       gtk_widget_add_controller(app->window, app->key_controller);
     }
   }
-  GtkWidget *focused = find_widget_for_action(app->content, focused_action_id);
+  GtkWidget *focused = (focused_action_id > 0 && app->widgets_by_action_id)
+    ? GTK_WIDGET(g_hash_table_lookup(app->widgets_by_action_id, GINT_TO_POINTER(focused_action_id)))
+    : find_widget_for_action(app->content, focused_action_id);
   omni_grab_focus_if_ready(focused);
   omni_queue_widget_and_ancestors_redraw(app->content);
   if (app->window) omni_queue_widget_redraw(app->window);
@@ -7116,6 +7523,7 @@ static void on_sheet_closed(AdwDialog *dialog, gpointer data) {
   if (app->modal_dialog != dialog) return;
   int action_id = app->modal_close_action_id;
   gboolean force_closing = app->modal_force_closing;
+  if (app->body_slot) gtk_widget_remove_css_class(app->body_slot, "omni-sheet-backdrop");
   app->modal_dialog = NULL;
   app->modal_accessibility_root = NULL;
   app->modal_close_action_id = 0;
@@ -7231,6 +7639,9 @@ static void present_sheet_dialog(OmniAdwApp *app, OmniAdwNode *modal, OmniModalS
   g_signal_connect(dialog, "close-attempt", G_CALLBACK(on_sheet_close_attempt), app);
   g_signal_connect(dialog, "closed", G_CALLBACK(on_sheet_closed), app);
   if (app->window) {
+    if (app->body_slot && !adw_style_manager_get_high_contrast(adw_style_manager_get_default())) {
+      gtk_widget_add_css_class(app->body_slot, "omni-sheet-backdrop");
+    }
     adw_dialog_present(dialog, app->window);
     if (sheet_entry) {
       int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(sheet_entry), "omni-action-id"));
@@ -7306,6 +7717,7 @@ static void omni_adw_app_dismiss_modal_now(OmniAdwApp *app) {
   omni_macos_accessibility_cancel_pending(app);
   app->modal_accessibility_root = NULL;
   app->modal_force_closing = TRUE;
+  if (app->body_slot) gtk_widget_remove_css_class(app->body_slot, "omni-sheet-backdrop");
   adw_dialog_close(app->modal_dialog);
 #if defined(__APPLE__)
   omni_macos_web_view_set_modal_occlusion(FALSE);
@@ -7404,7 +7816,17 @@ static OmniAdwNode *omni_adw_scrollable_text_node_new(const char *text) {
 
 static GtkWidget *omni_adw_app_find_widget_by_name(OmniAdwApp *app, const char *name) {
   if (!app || !name || !name[0]) return NULL;
-  GtkWidget *widget = app->content ? find_widget_for_name(app->content, name) : NULL;
+  GtkWidget *widget = NULL;
+  if (app->widgets_by_name && app->content) {
+    widget = GTK_WIDGET(g_hash_table_lookup(app->widgets_by_name, name));
+    if (widget && !widget_is_descendant_of(widget, app->content)) {
+      g_hash_table_remove(app->widgets_by_name, name);
+      widget = NULL;
+    }
+  }
+  if (!widget && app->content) {
+    widget = find_widget_for_name(app->content, name);
+  }
   if (!widget && app->modal_accessibility_root) {
     widget = find_widget_for_name(app->modal_accessibility_root, name);
   }
@@ -7412,6 +7834,70 @@ static GtkWidget *omni_adw_app_find_widget_by_name(OmniAdwApp *app, const char *
     widget = find_widget_for_name(GTK_WIDGET(app->modal_dialog), name);
   }
   return widget;
+}
+
+// Only insert our own Pango tags. User and model text is always escaped,
+// including partial Markdown delimiters arriving during a streamed response.
+static void omni_append_literal(GString *markup, const char *start, gssize length) {
+  char *escaped = g_markup_escape_text(start, length);
+  g_string_append(markup, escaped);
+  g_free(escaped);
+}
+
+static void omni_set_rich_label(GtkLabel *label, const char *source, gboolean diff) {
+  GString *markup = g_string_new(NULL);
+  gboolean fenced = FALSE;
+  char **lines = g_strsplit(source, "\n", -1);
+  for (int i = 0; lines[i]; i++) {
+    const char *line = lines[i];
+    if (i) g_string_append_c(markup, '\n');
+    if (diff || fenced || g_str_has_prefix(line, "```")) {
+      if (!diff && g_str_has_prefix(line, "```")) fenced = !fenced;
+      const char *span = "<tt>";
+      if (diff && !adw_style_manager_get_high_contrast(adw_style_manager_get_default())) {
+        gboolean dark = adw_style_manager_get_dark(adw_style_manager_get_default());
+        if (*line == '+') span = dark ? "<tt><span foreground='#8ff0a4'>" : "<tt><span foreground='#166b36'>";
+        if (*line == '-') span = dark ? "<tt><span foreground='#ff938c'>" : "<tt><span foreground='#a51d2d'>";
+      }
+      g_string_append(markup, span);
+      omni_append_literal(markup, line, -1);
+      g_string_append(markup, strstr(span, "<span") ? "</span></tt>" : "</tt>");
+      continue;
+    }
+    int level = 0;
+    while (line[level] == '#') level++;
+    gboolean heading = level > 0 && level <= 6 && line[level] == ' ';
+    if (heading) {
+      g_string_append(markup, "<big><b>");
+      line += level + 1;
+    }
+    if (g_str_has_prefix(line, "- ") || g_str_has_prefix(line, "* ")) {
+      g_string_append(markup, "&#8226; ");
+      line += 2;
+    }
+    while (*line) {
+      const char *mark = strpbrk(line, "`*");
+      if (!mark) { omni_append_literal(markup, line, -1); break; }
+      omni_append_literal(markup, line, mark - line);
+      gboolean code = *mark == '`';
+      int length = code ? 1 : 2;
+      const char *end = code ? strchr(mark + 1, '`') :
+          (mark[1] == '*' ? strstr(mark + 2, "**") : NULL);
+      if (!end) {
+        g_string_append_c(markup, *mark);
+        line = mark + 1;
+        continue;
+      }
+      g_string_append(markup, code ? "<tt>" : "<b>");
+      omni_append_literal(markup, mark + length, end - mark - length);
+      g_string_append(markup, code ? "</tt>" : "</b>");
+      line = end + length;
+    }
+    if (heading) g_string_append(markup, "</b></big>");
+  }
+  gtk_label_set_markup(label, markup->str);
+  g_strfreev(lines);
+  g_string_free(markup, TRUE);
 }
 
 int32_t omni_adw_app_update_node(OmniAdwApp *app, const char *semantic_id, int32_t kind, const char *text, int32_t active) {
@@ -7425,9 +7911,16 @@ int32_t omni_adw_app_update_node(OmniAdwApp *app, const char *semantic_id, int32
   switch (kind) {
     case 0:
       if (GTK_IS_LABEL(widget)) {
-        gtk_label_set_text(GTK_LABEL(widget), value);
+        // Rebuild when a short label turns into a document requiring its own text view.
+        if (omni_text_needs_scrollable_static_view(value)) return 0;
+        if (gtk_widget_has_css_class(widget, "omni-prose") || gtk_widget_has_css_class(widget, "omni-code")) {
+          omni_set_rich_label(GTK_LABEL(widget), value, gtk_widget_has_css_class(widget, "omni-code"));
+        } else {
+          gtk_label_set_text(GTK_LABEL(widget), value);
+        }
         omni_accessible_label(widget, value);
       } else {
+        if (!omni_text_needs_scrollable_static_view(value)) return 0;
         GtkTextView *view = omni_text_view_from_static_text_widget(widget);
         if (!view) return 0;
         omni_update_static_text_view(view, value);
@@ -7436,7 +7929,8 @@ int32_t omni_adw_app_update_node(OmniAdwApp *app, const char *semantic_id, int32
       }
       break;
     case 1:
-      if (!GTK_IS_BUTTON(widget)) return 0;
+      if (!GTK_IS_BUTTON(widget) || gtk_widget_has_css_class(widget, "omni-rich-button") ||
+          gtk_widget_has_css_class(widget, "omni-choice")) return 0;
       omni_button_set_label_or_symbolic_icon(GTK_BUTTON(widget), value);
       {
         const char *accessible_value = omni_accessible_label_for_symbolic_label(value);
@@ -7455,7 +7949,9 @@ int32_t omni_adw_app_update_node(OmniAdwApp *app, const char *semantic_id, int32
       }
       if (!GTK_IS_CHECK_BUTTON(widget)) return 0;
       gtk_check_button_set_label(GTK_CHECK_BUTTON(widget), value);
+      g_object_set_data(G_OBJECT(widget), "omni-updating", GINT_TO_POINTER(1));
       gtk_check_button_set_active(GTK_CHECK_BUTTON(widget), active != 0);
+      g_object_set_data(G_OBJECT(widget), "omni-updating", NULL);
       omni_accessible_label(widget, value);
       gtk_accessible_update_state(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_STATE_CHECKED, active ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
       break;
@@ -7463,8 +7959,11 @@ int32_t omni_adw_app_update_node(OmniAdwApp *app, const char *semantic_id, int32
       {
         GtkWidget *entry = GTK_IS_ENTRY(widget) ? widget : omni_first_descendant_matching(widget, GTK_TYPE_ENTRY);
         if (!GTK_IS_ENTRY(entry)) return 0;
+        if (g_object_get_data(G_OBJECT(entry), "omni-pending-text-source") != NULL) break;
         if (strcmp(gtk_editable_get_text(GTK_EDITABLE(entry)), value) != 0) {
+          g_object_set_data(G_OBJECT(entry), "omni-updating", GINT_TO_POINTER(1));
           gtk_editable_set_text(GTK_EDITABLE(entry), value);
+          g_object_set_data(G_OBJECT(entry), "omni-updating", NULL);
         }
         omni_accessible_value_text(entry, value);
       }
@@ -7479,7 +7978,9 @@ int32_t omni_adw_app_update_node(OmniAdwApp *app, const char *semantic_id, int32
         gtk_text_buffer_get_end_iter(buffer, &end);
         char *existing = gtk_text_buffer_get_text(buffer, &start, &end, FALSE);
         if (!existing || strcmp(existing, value) != 0) {
+          g_object_set_data(G_OBJECT(widget), "omni-updating", GINT_TO_POINTER(1));
           gtk_text_buffer_set_text(buffer, value, -1);
+          g_object_set_data(G_OBJECT(widget), "omni-updating", NULL);
         }
         omni_accessible_value_text(widget, value);
         g_free(existing);
@@ -7676,7 +8177,7 @@ int32_t omni_adw_app_update_node(OmniAdwApp *app, const char *semantic_id, int32
     default:
       return 0;
   }
-  if (value[0] && kind != 10) {
+  if (value[0] && kind != 10 && kind != 3 && kind != 4 && kind != 0) {
     gtk_widget_set_tooltip_text(widget, value);
   }
   omni_queue_widget_and_ancestors_redraw(widget);
@@ -7692,17 +8193,21 @@ int32_t omni_adw_app_replace_node(OmniAdwApp *app, const char *semantic_id, Omni
   if (!target) return 0;
 
   GtkWidget *replacement_widget = replacement->widget;
+  omni_transfer_entry_edit(app_focused_native_text_widget(app),
+                           find_widget_for_action(replacement_widget, focused_action_id));
   replacement->widget = NULL;
   omni_adw_node_free(replacement);
   app->focused_action_id = focused_action_id;
 
+  gboolean target_in_main = app->content && widget_is_descendant_of(target, app->content);
+  gboolean split_was_in_target = app->active_split_view && widget_is_descendant_of(app->active_split_view, target);
+  if (target_in_main) {
+    omni_app_unindex_subtree(app, target);
+  }
+
   if (target == app->content) {
     app->content = replacement_widget;
     omni_widget_expand(app->content, TRUE);
-    gtk_widget_set_margin_top(app->content, 0);
-    gtk_widget_set_margin_bottom(app->content, 0);
-    gtk_widget_set_margin_start(app->content, 0);
-    gtk_widget_set_margin_end(app->content, 0);
     if (app->window) {
       gtk_window_set_focus(GTK_WINDOW(app->window), NULL);
       if (app->body_slot) {
@@ -7748,15 +8253,19 @@ int32_t omni_adw_app_replace_node(OmniAdwApp *app, const char *semantic_id, Omni
     }
   }
 
-  app->active_split_view = NULL;
-  wire_actions(app->content, app);
-  sync_sidebar_toggle(app);
+  if (split_was_in_target) {
+    app->active_split_view = NULL;
+  }
+  wire_actions_scoped(replacement_widget, app, target_in_main);
+  if (split_was_in_target || target == app->content) {
+    sync_sidebar_toggle(app);
+  }
 
-  GtkWidget *focused = find_widget_for_action(app->content, focused_action_id);
+  GtkWidget *focused = (focused_action_id > 0 && app->widgets_by_action_id && target_in_main)
+    ? GTK_WIDGET(g_hash_table_lookup(app->widgets_by_action_id, GINT_TO_POINTER(focused_action_id)))
+    : find_widget_for_action(target_in_main ? app->content : replacement_widget, focused_action_id);
   omni_grab_focus_if_ready(focused);
   omni_queue_widget_and_ancestors_redraw(replacement_widget);
-  if (app->content) omni_queue_widget_redraw(app->content);
-  if (app->window) omni_queue_widget_redraw(app->window);
   omni_macos_accessibility_schedule(app);
   return 1;
 }
@@ -7796,6 +8305,8 @@ OmniAdwNode *omni_adw_overlay_new(void) {
   omni_accessible_role_description(node->widget, "overlay group");
   return node;
 }
+
+#include "CRT.h"
 
 OmniAdwNode *omni_adw_list_new(void) {
   OmniAdwNode *node = calloc(1, sizeof(OmniAdwNode));
@@ -7853,6 +8364,32 @@ OmniAdwNode *omni_adw_string_list_new(const char **labels, const int32_t *action
   g_object_set_data_full(G_OBJECT(node->widget), "omni-list-model", model, g_object_unref);
   g_signal_connect(node->widget, "activate", G_CALLBACK(on_string_list_activate), NULL);
   return node;
+}
+
+void omni_adw_list_row_set_symbol(OmniAdwNode *list, int32_t index, const char *symbol) {
+  if (!list || index < 0) return;
+  const char *icon = omni_symbolic_icon_name_for_system_name(symbol);
+  if (!icon) return;
+  if (GTK_IS_LIST_VIEW(list->widget)) {
+    OmniStringListData *data = g_object_get_data(G_OBJECT(list->widget), "omni-string-list-data");
+    if (!data || index >= data->count) return;
+    if (!data->icons) data->icons = g_new0(const char *, data->count);
+    data->icons[index] = icon;
+    return;
+  }
+  if (!GTK_IS_LIST_BOX(list->widget)) return;
+  GtkListBoxRow *row = gtk_list_box_get_row_at_index(GTK_LIST_BOX(list->widget), index);
+  if (!row) return;
+  GtkWidget *button = gtk_list_box_row_get_child(row);
+  if (!GTK_IS_BUTTON(button)) return;
+  GtkWidget *label = gtk_button_get_child(GTK_BUTTON(button));
+  if (!GTK_IS_LABEL(label)) return;
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(icon));
+  g_object_ref(label);
+  gtk_button_set_child(GTK_BUTTON(button), box);
+  gtk_box_append(GTK_BOX(box), label);
+  g_object_unref(label);
 }
 
 OmniAdwNode *omni_adw_plain_list_new(const char **labels, const int32_t *action_ids, const double *font_sizes, const char **font_weights, const int32_t *font_italics, const char **css_classes, int32_t count) {
@@ -8015,9 +8552,9 @@ OmniAdwNode *omni_adw_sidebar_list_new(const char **labels, const int32_t *actio
     g_object_set_data(G_OBJECT(disclosure_button), "omni-sidebar-index", GINT_TO_POINTER(i));
     g_signal_connect(disclosure_button, "clicked", G_CALLBACK(on_sidebar_disclosure_clicked), NULL);
 
-    GtkWidget *disclosure = gtk_label_new("");
+    GtkWidget *disclosure = gtk_image_new();
     gtk_widget_add_css_class(disclosure, "omni-sidebar-disclosure");
-    gtk_label_set_xalign(GTK_LABEL(disclosure), 0.5f);
+    gtk_image_set_pixel_size(GTK_IMAGE(disclosure), 12);
     gtk_button_set_child(GTK_BUTTON(disclosure_button), disclosure);
     gtk_box_append(GTK_BOX(box), disclosure_button);
 
@@ -8045,7 +8582,7 @@ OmniAdwNode *omni_adw_sidebar_list_new(const char **labels, const int32_t *actio
     omni_accessible_list_position(row, i + 1, count);
     gboolean has_children = sidebar_row_has_children(data, i);
     gtk_widget_set_visible(disclosure_button, has_children);
-    gtk_label_set_text(GTK_LABEL(disclosure), has_children ? "▾" : "");
+    gtk_image_set_from_icon_name(GTK_IMAGE(disclosure), "pan-down-symbolic");
     omni_accessible_label(disclosure_button, has_children ? "Collapse" : "");
     omni_accessible_description(disclosure_button, has_children ? "Expands or collapses this sidebar group" : "");
     omni_accessible_set_expanded(disclosure_button, has_children);
@@ -8114,6 +8651,8 @@ OmniAdwNode *omni_adw_text_new(const char *text) {
     gtk_widget_add_css_class(node->widget, "omni-text");
     gtk_label_set_xalign(GTK_LABEL(node->widget), 0.0f);
     gtk_label_set_wrap(GTK_LABEL(node->widget), TRUE);
+    // Long URLs and code tokens must not dictate the minimum width of the window.
+    gtk_label_set_wrap_mode(GTK_LABEL(node->widget), PANGO_WRAP_WORD_CHAR);
     omni_accessible_role_description(node->widget, "text");
   }
   if (strstr(value, "  ") || strstr(value, "#") == value || strstr(value, "```") == value || strstr(value, "- ") == value || strstr(value, "* ") == value) {
@@ -8323,10 +8862,50 @@ OmniAdwNode *omni_adw_web_view_new_ex(
   return node;
 }
 
+// Keep symbolic images separate from text so GTK can recolor them on
+// selection, high contrast and theme changes without a terminal glyph.
+void omni_adw_button_set_content(OmniAdwNode *node, const char *symbol, const char *title, const char *subtitle, const char *trailing) {
+  if (!node || !GTK_IS_BUTTON(node->widget)) return;
+  const char *icon = omni_symbolic_icon_name_for_system_name(symbol);
+  const char *end = omni_symbolic_icon_name_for_system_name(trailing);
+  if (!icon && !end && !title[0]) return;
+  GtkWidget *widget = node->widget;
+  // GtkButton can keep a labelled-by relation to its removed text child.
+  // AT-SPI then reads an empty name even with an explicit accessibility label.
+  gtk_accessible_reset_relation(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_RELATION_LABELLED_BY);
+  GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+  if (icon) gtk_box_append(GTK_BOX(row), gtk_image_new_from_icon_name(icon));
+  if (title[0]) {
+    GtkWidget *text = gtk_label_new(title);
+    gtk_label_set_xalign(GTK_LABEL(text), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
+    gtk_widget_set_hexpand(text, TRUE);
+    gtk_box_append(GTK_BOX(row), text);
+    omni_accessible_label(widget, title);
+    gtk_widget_remove_css_class(widget, "omni-icon-button");
+  }
+  if (end) gtk_box_append(GTK_BOX(row), gtk_image_new_from_icon_name(end));
+  if (!title[0]) gtk_widget_set_halign(row, GTK_ALIGN_CENTER);
+  if (subtitle[0]) {
+    GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_box_append(GTK_BOX(column), row);
+    GtkWidget *description = gtk_label_new(subtitle);
+    gtk_label_set_wrap(GTK_LABEL(description), TRUE);
+    gtk_label_set_wrap_mode(GTK_LABEL(description), PANGO_WRAP_WORD_CHAR);
+    gtk_label_set_max_width_chars(GTK_LABEL(description), 30);
+    gtk_label_set_xalign(GTK_LABEL(description), 0);
+    gtk_widget_add_css_class(description, "omni-muted");
+    gtk_box_append(GTK_BOX(column), description);
+    row = column;
+  }
+  gtk_widget_add_css_class(widget, "omni-rich-button");
+  gtk_button_set_child(GTK_BUTTON(widget), row);
+}
+
 OmniAdwNode *omni_adw_button_new(const char *label, int32_t action_id) {
   OmniAdwNode *node = calloc(1, sizeof(OmniAdwNode));
   const char *value = label ? label : "Button";
-  node->widget = gtk_button_new_with_label(value);
+  node->widget = gtk_button_new();
   omni_button_set_label_or_symbolic_icon(GTK_BUTTON(node->widget), value);
   gtk_widget_set_halign(node->widget, omni_label_looks_iconic(value) ? GTK_ALIGN_CENTER : GTK_ALIGN_START);
   gtk_widget_set_vexpand(node->widget, FALSE);
@@ -8485,7 +9064,7 @@ OmniAdwNode *omni_adw_toggle_new(const char *label, int32_t active, int32_t acti
 OmniAdwNode *omni_adw_entry_new(const char *placeholder, const char *text, int32_t action_id) {
   OmniAdwNode *node = calloc(1, sizeof(OmniAdwNode));
   node->widget = gtk_entry_new();
-  gtk_widget_set_size_request(node->widget, 360, -1);
+  gtk_editable_set_width_chars(GTK_EDITABLE(node->widget), 10);
   gtk_widget_set_hexpand(node->widget, TRUE);
   gtk_widget_set_vexpand(node->widget, FALSE);
   gtk_widget_set_halign(node->widget, GTK_ALIGN_FILL);
@@ -8534,7 +9113,7 @@ OmniAdwNode *omni_adw_image_new(const uint8_t *data, int32_t length, const char 
   }
 
   node->widget = gtk_picture_new_for_paintable(GDK_PAINTABLE(texture));
-  gtk_picture_set_content_fit(GTK_PICTURE(node->widget), GTK_CONTENT_FIT_COVER);
+  gtk_picture_set_content_fit(GTK_PICTURE(node->widget), GTK_CONTENT_FIT_CONTAIN);
   gtk_picture_set_can_shrink(GTK_PICTURE(node->widget), TRUE);
   gtk_widget_set_hexpand(node->widget, TRUE);
   gtk_widget_set_vexpand(node->widget, TRUE);
@@ -8626,16 +9205,13 @@ OmniAdwNode *omni_adw_segmented_new(const char *title, const char **labels, cons
     const char *label = labels && labels[i] ? labels[i] : "";
     if (!label[0]) continue;
     int32_t action_id = action_ids ? action_ids[i] : 0;
-    GtkWidget *button = gtk_button_new_with_label(label);
+    GtkWidget *button = omni_segment_button(group, i == selected_index);
+    gtk_button_set_label(GTK_BUTTON(button), label);
     gtk_widget_add_css_class(button, "flat");
     gtk_widget_set_focusable(button, action_id > 0);
     gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
     omni_accessible_label(button, label);
-    omni_accessible_description(button, i == selected_index ? "Selected segmented control item" : "Segmented control item");
-    if (i == selected_index) {
-      gtk_widget_add_css_class(button, "omni-selected-segment");
-      omni_accessible_set_selected(button, TRUE);
-    }
+    omni_accessible_description(button, "Segmented control item");
     if (action_id > 0) {
       g_object_set_data(G_OBJECT(button), "omni-action-id", GINT_TO_POINTER(action_id));
       g_signal_connect(button, "clicked", G_CALLBACK(on_clicked), NULL);
@@ -9300,7 +9876,7 @@ OmniAdwNode *omni_adw_gradient_new(const char *label, const char **colors, int32
 
 OmniAdwNode *omni_adw_frame_new(const char *css_classes, int32_t spacing) {
   OmniAdwNode *node = calloc(1, sizeof(OmniAdwNode));
-  node->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, spacing);
+  node->widget = omni_frame_box(css_classes, spacing);
   gboolean clips_native_children = FALSE;
   gboolean pass_through_overlay = FALSE;
   if (css_classes && css_classes[0]) {
@@ -9408,6 +9984,11 @@ void omni_adw_node_set_metadata(OmniAdwNode *node, const char *semantic_id, cons
   if (!node || !node->widget) return;
   if (semantic_id && semantic_id[0]) {
     char *copy = omni_sanitized_widget_name(semantic_id);
+    // A modifier may reuse its child's GTK widget and set a new name. Retain
+    // the leaf path so incremental edits still find the original control.
+    if (!g_object_get_data(G_OBJECT(node->widget), "omni-leaf-name")) {
+      g_object_set_data_full(G_OBJECT(node->widget), "omni-leaf-name", g_strdup(copy), g_free);
+    }
     gtk_widget_set_name(node->widget, copy);
     free(copy);
   }
@@ -9434,7 +10015,65 @@ void omni_adw_node_apply_font(OmniAdwNode *node, double size, const char *weight
 
 void omni_adw_node_add_css_class(OmniAdwNode *node, const char *css_class) {
   if (!node || !node->widget || !css_class || !css_class[0]) return;
-  omni_widget_add_css_classes(node->widget, css_class);
+  GtkWidget *widget = node->widget;
+  gboolean was_side = gtk_widget_has_css_class(widget, "omni-side");
+  omni_widget_add_css_classes(widget, css_class);
+  if (gtk_widget_has_css_class(widget, "omni-bottom-bar")) {
+    for (GtkWidget *child = gtk_widget_get_first_child(widget); child; child = gtk_widget_get_next_sibling(child)) {
+      gtk_widget_set_hexpand(child, GTK_IS_ENTRY(child));
+    }
+  }
+  if (!was_side && gtk_widget_has_css_class(widget, "omni-side")) {
+    g_signal_connect(widget, "map", G_CALLBACK(omni_side_visibility), GINT_TO_POINTER(1));
+    g_signal_connect(widget, "unmap", G_CALLBACK(omni_side_visibility), NULL);
+  }
+  if (gtk_widget_has_css_class(widget, "omni-heading")) {
+    omni_widget_apply_font_recursive(widget, 20, "semibold", FALSE);
+  }
+  if (GTK_IS_ENTRY(widget) && gtk_widget_has_css_class(widget, "omni-search")) {
+    gtk_entry_set_icon_from_icon_name(GTK_ENTRY(widget), GTK_ENTRY_ICON_PRIMARY, "system-search-symbolic");
+  }
+  if (GTK_IS_LABEL(widget) && (gtk_widget_has_css_class(widget, "omni-prose") ||
+                               gtk_widget_has_css_class(widget, "omni-code"))) {
+    gtk_label_set_selectable(GTK_LABEL(widget), TRUE);
+    gtk_label_set_wrap(GTK_LABEL(widget), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(widget), 90);
+    omni_set_rich_label(GTK_LABEL(widget), gtk_label_get_text(GTK_LABEL(widget)),
+                        gtk_widget_has_css_class(widget, "omni-code"));
+  }
+  if (!GTK_IS_BUTTON(widget)) return;
+  gboolean selected = gtk_widget_has_css_class(widget, "omni-selected");
+  gboolean row = gtk_widget_has_css_class(widget, "omni-choice");
+  if (row || gtk_widget_has_css_class(widget, "omni-option")) {
+    if (selected) gtk_widget_set_state_flags(widget, GTK_STATE_FLAG_SELECTED, FALSE);
+    gtk_accessible_update_state(GTK_ACCESSIBLE(widget), GTK_ACCESSIBLE_STATE_PRESSED,
+        selected ? GTK_ACCESSIBLE_TRISTATE_TRUE : GTK_ACCESSIBLE_TRISTATE_FALSE, -1);
+  }
+  if (gtk_widget_has_css_class(widget, "omni-tile")) {
+    gtk_widget_set_hexpand(widget, TRUE);
+    gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(widget, GTK_ALIGN_FILL);
+  }
+  if (!row) return;
+  GtkWidget *label = gtk_button_get_child(GTK_BUTTON(widget));
+  if (!GTK_IS_LABEL(label)) return;
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+  const char *icon = NULL;
+  if (gtk_widget_has_css_class(widget, "omni-chat")) icon = "chat-message-new-symbolic";
+  if (gtk_widget_has_css_class(widget, "omni-folder")) icon = "folder-symbolic";
+  if (gtk_widget_has_css_class(widget, "omni-document")) icon = "text-x-generic-symbolic";
+  if (icon) gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(icon));
+  g_object_ref(label);
+  gtk_button_set_child(GTK_BUTTON(widget), NULL);
+  gtk_label_set_xalign(GTK_LABEL(label), 0);
+  gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+  gtk_widget_set_hexpand(label, TRUE);
+  gtk_box_append(GTK_BOX(box), label);
+  g_object_unref(label);
+  if (selected) gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name("object-select-symbolic"));
+  gtk_button_set_child(GTK_BUTTON(widget), box);
+  gtk_widget_set_halign(widget, GTK_ALIGN_FILL);
+  gtk_widget_set_hexpand(widget, TRUE);
 }
 
 void omni_adw_node_append(OmniAdwNode *parent, OmniAdwNode *child) {
@@ -9501,6 +10140,7 @@ void omni_adw_node_append_overlay(OmniAdwNode *parent, OmniAdwNode *child, const
       adw_action_row_set_activatable_widget(ADW_ACTION_ROW(parent->widget), child->widget);
     }
   } else if (ADW_IS_STATUS_PAGE(parent->widget)) {
+    gtk_widget_set_halign(child->widget, GTK_ALIGN_CENTER);
     adw_status_page_set_child(ADW_STATUS_PAGE(parent->widget), child->widget);
   } else if (GTK_IS_PANED(parent->widget)) {
     if (!gtk_paned_get_start_child(GTK_PANED(parent->widget))) {

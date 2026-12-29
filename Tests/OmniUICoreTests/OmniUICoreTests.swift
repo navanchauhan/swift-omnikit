@@ -7418,6 +7418,7 @@ private final class _FrameSizeProbeView: NSView {
     }
 }
 
+@MainActor
 @Test func linuxNSLayoutConstraintsApplyEdgePinnedSubviewFrames() {
     let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
     let child = _FrameSizeProbeView()
@@ -7444,6 +7445,7 @@ private final class _FrameSizeProbeView: NSView {
     #expect(child.observedSizes.contains(NSSize(width: 478, height: 218)))
 }
 
+@MainActor
 @Test func linuxNSScrollViewLaysOutDocumentViewWithConstraints() {
     let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
     let document = _FrameSizeProbeView()

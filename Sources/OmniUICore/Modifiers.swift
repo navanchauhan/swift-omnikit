@@ -1364,13 +1364,15 @@ private struct _PresentationOverlay: View, _PrimitiveView {
                     onDismiss?()
                 }
             }
-            if showsScrim, arrowEdge == nil {
+            // Native renderers host popovers in a themed, scrollable dialog.
+            // Terminal rendering keeps the edge-aligned overlay below.
+            if (showsScrim && arrowEdge == nil) || ctx.runtime._buildingSemanticSnapshot {
                 let renderSize = _UIRuntime._currentRenderSize ?? _Size(width: 80, height: 24)
                 let sizing = _presentationOverlaySizing(env: env, renderSize: renderSize)
                 ctx.runtime._registerOverlay(
                     view: AnyView(
                         _ModalOverlayCard(
-                            scrim: Color.black.opacity(0.45),
+                            scrim: showsScrim ? Color.black.opacity(0.45) : nil,
                             maxWidth: sizing.maxWidth,
                             maxHeight: sizing.maxHeight
                         ) {
@@ -1432,14 +1434,14 @@ private struct _ItemPresentationOverlay<Item: Identifiable>: View, _PrimitiveVie
                     onDismiss?()
                 }
             }
-            if showsScrim {
+            if showsScrim || ctx.runtime._buildingSemanticSnapshot {
                 let renderSize = _UIRuntime._currentRenderSize ?? _Size(width: 80, height: 24)
                 let sizing = _presentationOverlaySizing(env: env, renderSize: renderSize)
                 let displayTitle = title == "Sheet" ? "" : title
                 ctx.runtime._registerOverlay(
                     view: AnyView(
                         _ModalOverlayCard(
-                            scrim: Color.black.opacity(0.45),
+                            scrim: showsScrim ? Color.black.opacity(0.45) : nil,
                             maxWidth: sizing.maxWidth,
                             maxHeight: sizing.maxHeight
                         ) {

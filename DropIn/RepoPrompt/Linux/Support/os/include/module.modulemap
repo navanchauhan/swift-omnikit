@@ -1,0 +1,6 @@
+module os {
+    module lock {
+        header "lock.h"
+        export *
+    }
+}

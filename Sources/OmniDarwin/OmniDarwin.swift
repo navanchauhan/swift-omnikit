@@ -58,7 +58,6 @@ public let AF_LOCAL: Int32 = Glibc.AF_LOCAL
 public let SOL_SOCKET: Int32 = Glibc.SOL_SOCKET
 public let SOCK_STREAM: Glibc.__socket_type = Glibc.SOCK_STREAM
 public let SO_SNDTIMEO: Int32 = Glibc.SO_SNDTIMEO
-public let F_SETNOSIGPIPE: Int32 = 0
 public let SO_NOSIGPIPE: Int32 = 0
 public let SOL_LOCAL: Int32 = 0
 public let LOCAL_PEERPID: Int32 = 0
@@ -146,7 +145,8 @@ public func socket(_ domain: Int32, _ type: Glibc.__socket_type, _ protocol: Int
 
 @_disfavoredOverload
 public func close(_ fd: Int32) -> Int32 {
-    Glibc.close(fd)
+    signalPolicy.clear(fd)
+    return Glibc.close(fd)
 }
 
 public func connect(_ fd: Int32, _ addr: UnsafePointer<sockaddr>?, _ len: socklen_t) -> Int32 {
@@ -170,7 +170,7 @@ public func read(_ fd: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int) 
 }
 
 public func write(_ fd: Int32, _ buffer: UnsafeRawPointer?, _ count: Int) -> Int {
-    Glibc.write(fd, buffer, count)
+    writeWithSignalPolicy(fd, buffer, count)
 }
 
 public func pread(
@@ -271,8 +271,20 @@ public func getsockopt(
     _ optlen: UnsafeMutablePointer<socklen_t>?
 ) -> Int32 {
     if level == SOL_LOCAL, optname == LOCAL_PEERPID {
-        optval?.assumingMemoryBound(to: pid_t.self).pointee = 0
-        optlen?.pointee = socklen_t(MemoryLayout<pid_t>.size)
+        guard let optval, let optlen, optlen.pointee >= MemoryLayout<pid_t>.size else {
+            errno = EINVAL
+            return -1
+        }
+        // Linux returns struct ucred (pid, uid, gid) for a Unix socket.
+        var credentials: (pid_t, uid_t, gid_t) = (0, 0, 0)
+        var length = socklen_t(MemoryLayout.size(ofValue: credentials))
+        guard Glibc.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &credentials, &length) == 0 else { return -1 }
+        guard length == MemoryLayout.size(ofValue: credentials), credentials.0 > 0 else {
+            errno = ENOTCONN
+            return -1
+        }
+        optval.storeBytes(of: credentials.0, as: pid_t.self)
+        optlen.pointee = socklen_t(MemoryLayout<pid_t>.size)
         return 0
     }
     return Glibc.getsockopt(fd, level, optname, optval, optlen)
@@ -318,14 +330,23 @@ public func sysctl(
 ) -> Int32 {
     _ = newp
     _ = newlen
-    guard let name, namelen >= 3 else {
+    guard let name, namelen >= 4 else {
         errno = EINVAL
         return -1
     }
     if name[0] == CTL_KERN, name[1] == KERN_PROC, name[2] == KERN_PROC_PID,
        let oldp, let oldlenp, oldlenp.pointee >= MemoryLayout<kinfo_proc>.size {
         var info = kinfo_proc()
-        info.kp_proc.p_pid = pid_t(name[3])
+        let pid = pid_t(name[3])
+        guard pid > 0,
+              let status = try? String(contentsOfFile: "/proc/\(pid)/status", encoding: .utf8),
+              let field = status.split(separator: "\n").first(where: { $0.hasPrefix("PPid:") }),
+              let parent = pid_t(field.dropFirst(5).trimmingCharacters(in: .whitespaces)) else {
+            errno = ESRCH
+            return -1
+        }
+        info.kp_proc.p_pid = pid
+        info.kp_eproc.e_ppid = parent
         oldp.assumingMemoryBound(to: kinfo_proc.self).pointee = info
         oldlenp.pointee = MemoryLayout<kinfo_proc>.size
         return 0

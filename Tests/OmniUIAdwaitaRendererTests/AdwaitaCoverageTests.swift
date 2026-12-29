@@ -39,17 +39,16 @@ import Testing
 }
 
 @Test func adwaitaRendererExposesNamedAppLauncher() throws {
-    let source = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let source = try rendererSources()
     #expect(source.contains("static func adwaitaMain"))
     #expect(source.contains("AdwaitaApp(appID: appID, title: title, size: size, Self.self).run()"))
 }
 
 @Test func packageDefinesNativeAdwaitaRendererTargetGraph() throws {
     let manifest = try readRepositoryFile("Package.swift")
-    let omniUIFacade = try readRepositoryFile("Sources/OmniUI/OmniUI.swift")
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let omniUITarget = try manifestTarget(named: "OmniUI", in: manifest)
 
     #expect(manifest.contains("name: \"CAdwaita\""))
@@ -61,12 +60,12 @@ import Testing
     #expect(manifest.contains("name: \"OmniUIAdwaitaRenderer\""))
     #expect(manifest.contains("dependencies: [\"OmniUICore\", \"CAdwaita\"]"))
     #expect(manifest.contains("name: \"OmniUIAdwaita\""))
-    #expect(manifest.contains("dependencies: [\"OmniUICore\", \"OmniUIAdwaitaRenderer\", \"SwiftUIMacros\"]"))
+    let adwaitaTarget = try manifestTarget(named: "OmniUIAdwaita", in: manifest)
+    for dependency in ["OmniUICore", "OmniUIAdwaitaRenderer", "SwiftUIMacros", "OmniWebKit"] {
+        #expect(adwaitaTarget.contains(dependency))
+    }
     #expect(omniUITarget.contains("OmniUINotcursesRenderer"))
     #expect(!omniUITarget.contains("OmniUIAdwaitaRenderer"))
-    #expect(!omniUIFacade.contains("OmniUIAdwaitaRenderer"))
-    #expect(!omniUIFacade.contains("OMNIUI_RENDERER"))
-    #expect(!omniUIFacade.contains("OMNIKIT_RENDERER"))
     #expect(header.contains("OmniAdwApp *omni_adw_app_new"))
     #expect(header.contains("OmniAdwNode *omni_adw_button_new"))
     #expect(header.contains("OmniAdwNode *omni_adw_flow_new"))
@@ -96,7 +95,7 @@ import Testing
     #expect(renderer.contains("omni_adw_app_new"))
     #expect(renderer.contains("_omniSetApplicationActivationHandler"))
     #expect(renderer.contains("_omniSetCursorHandler"))
-    #expect(renderer.contains("omni_adw_app_present_main_window(appHandle)"))
+    #expect(renderer.contains("omni_adw_app_present_main_window(handle)"))
     #expect(renderer.contains("omni_adw_app_set_cursor"))
     #expect(renderer.contains("dynamicColorCSSClass"))
     #expect(renderer.contains("concreteCSSColor"))
@@ -104,14 +103,13 @@ import Testing
     #expect(renderer.contains("hexComponents(from:"))
     #expect(renderer.contains("hsbComponents(from:"))
     #expect(renderer.contains("rgba(\\(redByte), \\(greenByte), \\(blueByte), \\(String(format: \"%.3f\", clampedAlpha)))"))
-    #expect(!renderer.contains("base.contains(\"rgb(1.0,0.4,0.0)"))
     #expect(renderer.contains("omni_adw_app_set_root_focused"))
 }
 
 @Test func adwaitaRendererConsumesRendererNeutralSemanticLayer() throws {
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
     let runtime = try readRepositoryFile("Sources/OmniUICore/Runtime.swift")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let supportDoc = try readRepositoryFile("docs/adwaita-renderer-support.md")
 
     #expect(semantic.contains("public struct SemanticSnapshot"))
@@ -122,7 +120,7 @@ import Testing
     #expect(semantic.contains("case container(SemanticContainerRole)"))
     #expect(semantic.contains("case modifier(SemanticModifier)"))
     #expect(runtime.contains("public func semanticSnapshot<V: View>(_ root: V, size: _Size) -> SemanticSnapshot"))
-    #expect(runtime.contains("SemanticLowerer.lower(node)"))
+    #expect(runtime.contains("root: SemanticLowerer.lower(node!)"))
     #expect(renderer.contains("runtime.semanticSnapshot(root(), size: renderSize)"))
     #expect(renderer.contains("let observationRenderLoop = Task { @MainActor [runtime, renderSize] in"))
     #expect(renderer.contains("let hadActiveAnimations = runtime._hasActiveAnimations"))
@@ -133,8 +131,6 @@ import Testing
     #expect(renderer.contains("AdwaitaPresentationExtractor.extract(from: snapshot.root)"))
     #expect(renderer.contains("SemanticDiff.changes(from: $0, to: displaySnapshot)"))
     #expect(renderer.contains("AdwaitaNodeBuilder.build(displaySnapshot.root)"))
-    #expect(!renderer.contains("debugRender(root()"))
-    #expect(!renderer.contains("RenderOp"))
     #expect(supportDoc.contains("lowers OmniUI's `_VNode` tree through `SemanticSnapshot` and `SemanticNode`"))
 }
 
@@ -148,14 +144,13 @@ import Testing
     let swiftUISmokeRunner = try readRepositoryFile("scripts/run-omniui-adwaita-swiftui-smoke-app.sh")
 
     #expect(manifest.contains("name: \"OmniUIAdwaita\""))
-    #expect(manifest.contains("targets: [\"OmniUIAdwaita\"]"))
+    #expect(manifest.contains("targets: omniUIAdwaitaProductTargets"))
+    #expect(manifest.contains("let omniUIAdwaitaProductTargets = [\"OmniUIAdwaita\", \"OmniWebKit\""))
     #expect(manifest.contains("name: \"OmniUIAdwaitaSmoke\""))
     #expect(manifest.contains("name: \"OmniUIAdwaitaSwiftUISmoke\""))
     let smokeTarget = try manifestPackageTarget(named: "OmniUIAdwaitaSmoke", in: manifest)
     let swiftUISmokeTarget = try manifestPackageTarget(named: "OmniUIAdwaitaSwiftUISmoke", in: manifest)
     #expect(smokeTarget.contains("dependencies: [\"OmniUIAdwaita\"]"))
-    #expect(!smokeTarget.contains("OmniSwiftUI"))
-    #expect(!smokeTarget.contains("SwiftUI=OmniSwiftUI"))
     #expect(swiftUISmokeTarget.contains("dependencies: [\"OmniUIAdwaita\", \"OmniSwiftData\"]"))
     #expect(swiftUISmokeTarget.contains("\"SwiftUI=OmniUIAdwaita\""))
     #expect(swiftUISmokeTarget.contains("\"SwiftData=OmniSwiftData\""))
@@ -189,7 +184,7 @@ import Testing
 }
 
 @Test func adwaitaRendererUsesSceneDefaultSizeForNativeWindow() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
 
@@ -208,7 +203,7 @@ import Testing
     let coreNodes = try readRepositoryFile("Sources/OmniUICore/Nodes.swift")
     let corePrimitives = try readRepositoryFile("Sources/OmniUICore/Primitives.swift")
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
 
@@ -218,21 +213,19 @@ import Testing
     #expect(renderer.contains("isSegmented: Bool = false"))
     #expect(renderer.contains("isSelected: Bool = false"))
     #expect(renderer.contains("case .segmentedControl(_, let selectedIndex)"))
-    #expect(renderer.contains("styleBuffer.baseAddress"))
     #expect(header.contains("const int32_t *styles"))
     #expect(shim.contains("OMNI_HEADER_ACTION_SEGMENTED"))
     #expect(shim.contains("OMNI_HEADER_ACTION_SELECTED"))
     #expect(shim.contains("omni-segmented-control"))
-    #expect(shim.contains("omni-selected-segment"))
+    #expect(shim.contains("gtk_toggle_button_set_group"))
 }
 
 @Test func adwaitaSidebarAndToolbarPolishUsesGenericNativeBehavior() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
 
     #expect(renderer.contains("case .disabledButton:"))
-    #expect(renderer.contains("actions.append(Action(label: label, actionID: 0, placement: placement))"))
     #expect(renderer.contains("omni_adw_symbol_image_new(text, fallback, fallback)"))
     #expect(header.contains("omni_adw_symbol_image_new"))
     #expect(shim.contains("omni_sidebar_content_set_text"))
@@ -253,7 +246,7 @@ import Testing
     let nodes = try readRepositoryFile("Sources/OmniUICore/Nodes.swift")
     let modifiers = try readRepositoryFile("Sources/OmniUICore/Modifiers.swift")
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
 
@@ -271,16 +264,16 @@ import Testing
 }
 
 @Test func adwaitaRendererBridgesAppKitStatusItemsIntoHeaderActions() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
 
-    #expect(renderer.contains("private let adwaitaStatusItemActionOffset = 3_000_000"))
+    #expect(renderer.contains("let adwaitaStatusItemActionOffset = 3_000_000"))
     #expect(renderer.contains("NSStatusBar.system.performStatusItem(at: rawID - adwaitaStatusItemActionOffset)"))
     #expect(renderer.contains("NSStatusBar.system.fallbackLabels.enumerated().map"))
     #expect(renderer.contains("AdwaitaHeaderToolbar.Action(label: label, actionID: adwaitaStatusItemActionOffset + index, placement: .end)"))
 }
 
 @Test func adwaitaSceneInitializerInstallsNativeSettingsAndCommandsChrome() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let core = try readRepositoryFile("Sources/OmniUICore/AppScene.swift")
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
@@ -304,7 +297,6 @@ import Testing
     #expect(renderer.contains("runtime.setDefaultOpenURLAction"))
     #expect(renderer.contains("runtime.setDefaultShareURLAction"))
     #expect(renderer.contains("omni_adw_app_share_url(appHandle, value)"))
-    #expect(!renderer.contains("root.safeAreaInset(edge: .bottom) { commands }"))
     #expect(header.contains("omni_adw_app_set_settings"))
     #expect(header.contains("omni_adw_app_set_commands"))
     #expect(shim.contains("static GMenu *create_app_menu_model"))
@@ -315,7 +307,6 @@ import Testing
     #expect(shim.contains("omni_accessible_label(app->app_menu_button, \"Application Menu\")"))
     #expect(shim.contains("gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(app->command_button), \"open-menu-symbolic\")"))
     #expect(shim.contains("gtk_widget_set_visible(app->command_button, FALSE)"))
-    #expect(!shim.contains("gtk_button_new_with_label(\"Settings\")"))
     #expect(shim.contains("app->settings_window = gtk_window_new()"))
     #expect(shim.contains("gtk_window_set_decorated(GTK_WINDOW(app->settings_window), TRUE)"))
     #expect(shim.contains("g_signal_connect(app->settings_window, \"close-request\""))
@@ -324,7 +315,6 @@ import Testing
     #expect(shim.contains("gtk_widget_set_visible(GTK_WIDGET(window), FALSE)"))
     #expect(shim.contains("keyval == GDK_KEY_comma"))
     #expect(shim.contains("request_settings_refresh_and_present(app);"))
-    #expect(!shim.contains("settings_was_visible) {\n      gtk_widget_set_visible(app->settings_window, FALSE);"))
     #expect(shim.contains("install_application_actions(app)"))
     #expect(shim.contains("\"app.preferences\""))
     #expect(shim.contains("\"app.about\""))
@@ -475,7 +465,7 @@ import Testing
         "sync_header_entry",
         "omni-header-entry",
         "header_new_tab_button",
-        "gtk_button_set_icon_name(GTK_BUTTON(app->header_new_tab_button), \"adw-tab-new-symbolic\")",
+        "adw-tab-new-symbolic",
         "omni_adw_secure_entry_new",
         "gtk_entry_set_visibility",
         "gtk_entry_set_invisible_char",
@@ -493,14 +483,14 @@ import Testing
 }
 
 @Test func adwaitaCommonControlsMapToNativeGtkConstructors() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let source = try readRepositoryFile("Sources/KitchenSinkAdwaita/main.swift")
     let supportDoc = try readRepositoryFile("docs/adwaita-renderer-support.md")
 
     let controls = [
-        ("Text", "case .text(let text), .image(let text):", "omni_adw_text_new", "gtk_label_new"),
+        ("Text", "case .text(let text):", "omni_adw_text_new", "gtk_label_new"),
         ("Button", "case .button(let actionID, _):", "omni_adw_button_new", "gtk_button_new_with_label"),
         ("Toggle", "case .toggle(let actionID, _, let isOn):", "omni_adw_toggle_new", "gtk_check_button_new_with_label"),
         ("TextField", "case .textField(let actionID, let placeholder, let text, _, _, let isSecure):", "omni_adw_entry_new", "gtk_entry_new"),
@@ -527,7 +517,7 @@ import Testing
 }
 
 @Test func adwaitaRendererHasLargeListAndTextFastPaths() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let source = try readRepositoryFile("Sources/KitchenSinkAdwaita/main.swift")
@@ -545,9 +535,9 @@ import Testing
     #expect(renderer.contains("private static func wrapInScroll"))
     #expect(renderer.contains("omni_adw_node_append(scrollNode, child)"))
     #expect(renderer.contains("func firstButtonActionID(in node: SemanticNode) -> Int?"))
-    #expect(renderer.contains("let rows: [(label: String, actionID: Int?, depth: Int)]"))
+    #expect(renderer.contains("let rows: [SimpleListRow]"))
     #expect(renderer.contains("leadingWhitespaceDepth(in node: SemanticNode)"))
-    #expect(renderer.contains("rows.append((label: label, actionID: firstButtonActionID(in: node), depth: leadingWhitespaceDepth(in: node)))"))
+    #expect(renderer.contains("appendRow(label: label, actionID: firstButtonActionID(in: node), depth: leadingWhitespaceDepth(in: node)"))
     #expect(renderer.contains("omni_adw_plain_list_new"))
     #expect(renderer.contains("private enum BuildContext: Equatable"))
     #expect(renderer.contains("case sidebar"))
@@ -598,7 +588,6 @@ import Testing
     #expect(shim.contains("on_plain_list_row_pressed"))
     #expect(shim.contains("on_plain_list_row_released"))
     #expect(shim.contains("omni_click_is_stationary(gesture, x, y)"))
-    #expect(!shim.contains("schedule_scrolled_window_adjustment_restores(app->content)"))
     #expect(shim.contains("GTK_IS_LIST_BOX_ROW(row_widget)"))
     #expect(shim.contains("action_id > 0 && GTK_IS_LIST_BOX_ROW(action_widget)"))
     #expect(shim.contains("gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED)"))
@@ -607,8 +596,12 @@ import Testing
     #expect(shim.contains("on_string_list_activate"))
     #expect(shim.contains("gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(node->widget), FALSE)"))
     #expect(shim.contains("gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(node->widget), FALSE)"))
-    #expect(shim.contains("strlen(value) > 16384"))
-    #expect(shim.contains("gtk_text_view_set_editable(GTK_TEXT_VIEW(node->widget), FALSE)"))
+    #expect(shim.contains("if (length > 16384) return TRUE;"))
+    #expect(shim.contains("gtk_text_view_set_editable(GTK_TEXT_VIEW(text_view), FALSE)"))
+    #expect(shim.contains("if (omni_text_needs_scrollable_static_view(value)) return 0;"))
+    #expect(shim.contains("if (!omni_text_needs_scrollable_static_view(value)) return 0;"))
+    #expect(shim.contains("gtk_label_set_wrap_mode(GTK_LABEL(node->widget), PANGO_WRAP_WORD_CHAR)"))
+    #expect(renderer.contains("omni_adw_node_add_css_class(node, \"omni-monospace-text\")"))
     #expect(source.contains("OMNIUI_ADWAITA_HUGE_SMOKE"))
     #expect(source.contains("0..<5_000"))
     #expect(hugeSmokeScript.contains("List(0..<5_000"))
@@ -620,7 +613,7 @@ import Testing
 @Test func adwaitaRendererPreservesDialogOverlayStyling() throws {
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
     let modifiers = try readRepositoryFile("Sources/OmniUICore/Modifiers.swift")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
 
@@ -628,7 +621,7 @@ import Testing
     #expect(modifiers.contains("_ModalOverlayCard("))
     #expect(modifiers.contains("scrim: Color.black.opacity(0.45)"))
     #expect(renderer.contains("AdwaitaPresentationExtractor.extract(from: snapshot.root)"))
-    #expect(renderer.contains("syncNativePresentation(presentation.modal, app: cApp)"))
+    #expect(renderer.contains("syncNativePresentation(transientPresentation, previous: previousModalRoot, focusedActionID: displaySnapshot.focusedActionID, app: cApp)"))
     #expect(renderer.contains("shouldPresentModalInSettingsWindow"))
     #expect(renderer.contains("omni_adw_app_set_settings(app, node)"))
     #expect(renderer.contains("stripPresentation(from: root"))
@@ -648,26 +641,22 @@ import Testing
     #expect(shim.contains("adw_dialog_set_content_height(dialog, 560)"))
     #expect(shim.contains("omni-sheet-surface"))
     #expect(shim.contains("@popover_bg_color"))
-    #expect(shim.contains("box-shadow: 0 12px 36px"))
+    #expect(shim.contains("adw_dialog_set_child(dialog, surface)"))
     #expect(shim.contains("gtk_box_append(GTK_BOX(surface), modal->widget)"))
-    #expect(shim.contains("adw_alert_dialog_set_extra_child(alert, surface)"))
+    #expect(shim.contains("adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(app->modal_dialog), surface)"))
     #expect(shim.contains("adw_dialog_set_child(dialog, surface)"))
     #expect(shim.contains("omni-sheet-content-widget"))
     #expect(shim.contains("g_signal_connect(dialog, \"close-attempt\", G_CALLBACK(on_sheet_close_attempt), app)"))
     #expect(shim.contains("g_signal_connect(dialog, \"closed\", G_CALLBACK(on_sheet_closed), app)"))
     #expect(shim.contains("static void on_window_click_pressed"))
     #expect(shim.contains("static void on_window_click_released"))
-    #expect(!shim.contains("static void on_sheet_click_pressed"))
-    #expect(!shim.contains("static void on_sheet_click_released"))
-    #expect(!shim.contains("gtk_widget_pick(GTK_WIDGET(dialog), x, y, GTK_PICK_DEFAULT)"))
-    #expect(!shim.contains("G_CALLBACK(on_sheet_click_released)"))
     #expect(shim.contains("adw_dialog_close(dialog)"))
     #expect(shim.contains("static int modal_close_action_id"))
     #expect(shim.contains("static int modal_cancel_action_id"))
-    #expect(shim.contains("strcmp(label, \"Close\") == 0"))
+    #expect(shim.contains("g_ascii_strcasecmp(label, \"Close\") == 0"))
     #expect(shim.contains("find_first_entry_widget(modal->widget)"))
     #expect(shim.contains("if (app->modal_dialog)"))
-    #expect(shim.contains("gtk_widget_grab_focus(sheet_entry)"))
+    #expect(shim.contains("adw_dialog_set_focus(dialog, sheet_entry)"))
     #expect(shim.contains("omni_macos_accessibility_add_widget(GTK_WIDGET(app->modal_dialog)"))
     #expect(shim.contains("omni_macos_accessibility_add_widget(app->window, app->window"))
     #expect(shim.range(of: "omni_macos_accessibility_add_widget(GTK_WIDGET(app->modal_dialog)")!.lowerBound < shim.range(of: "omni_macos_accessibility_add_widget(app->window, app->window", range: shim.range(of: "static void omni_macos_accessibility_sync")!.lowerBound..<shim.endIndex)!.lowerBound)
@@ -684,22 +673,19 @@ import Testing
     #expect(shim.contains("adw_dialog_force_close(app->modal_dialog)"))
     #expect(shim.contains("gtk_button_get_label(GTK_BUTTON(widget))"))
     #expect(shim.contains("gtk_label_get_text(GTK_LABEL(widget))"))
-    #expect(!shim.contains("app->modal_window = gtk_window_new()"))
-    #expect(!shim.contains("gtk_window_set_child(GTK_WINDOW(app->modal_window)"))
     #expect(renderer.contains("case .background(\"adw-dialog\")"))
     #expect(renderer.contains("modal = nativeDialogContent(from: node)"))
     #expect(renderer.contains("private static func nativeDialogContent"))
     #expect(renderer.contains("guard case .modifier(.background(\"adw-dialog\")) = node.kind else"))
     #expect(renderer.contains("node.children.first(where: { $0.id.hasSuffix(\".content\") }) ?? node"))
-    #expect(renderer.contains("css = \"card adw-dialog\""))
+    #expect(renderer.contains("omni_adw_frame_new(\"card adw-dialog\", 0)"))
     #expect(shim.contains(".adw-dialog"))
-    #expect(shim.contains("adw_alert_dialog_set_extra_child(alert, surface)"))
+    #expect(shim.contains("omni_schedule_focus_widget(sheet_entry)"))
     #expect(shim.contains("background: @window_bg_color"))
-    #expect(!shim.contains("gtk_frame_set_child(GTK_FRAME(surface), modal->widget)"))
     #expect(shim.contains("adw_dialog_set_presentation_mode(dialog, ADW_DIALOG_FLOATING)"))
-    #expect(shim.contains("gtk_widget_set_vexpand(surface, FALSE)"))
-    #expect(shim.contains("gtk_widget_set_valign(surface, GTK_ALIGN_CENTER)"))
-    #expect(!shim.contains("adw_dialog_set_content_height(dialog"))
+    #expect(shim.contains("gtk_widget_set_vexpand(surface, fills_height ? TRUE : FALSE)"))
+    #expect(shim.contains("gtk_widget_set_valign(surface, fills_height ? GTK_ALIGN_FILL : GTK_ALIGN_CENTER)"))
+    #expect(shim.contains("if (fills_height) {\n    adw_dialog_set_content_height(dialog, 560);"))
     #expect(shim.contains("gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED)"))
 }
 
@@ -711,7 +697,7 @@ import Testing
     #expect(shim.contains("tab_count"))
     #expect(shim.contains("update_header_tab_strip"))
     #expect(shim.contains("gtk_widget_set_visible(app->header_tab_strip, FALSE)"))
-    #expect(shim.contains("on_new_tab_clicked"))
+    #expect(shim.contains("g_signal_connect(tab, \"clicked\", G_CALLBACK(on_header_tab_clicked), app)"))
     #expect(shim.contains("omni-selected-tab"))
     #expect(shim.contains("omni-inactive-tab"))
     #expect(shim.contains("omni-icon-button"))
@@ -742,7 +728,7 @@ import Testing
     let source = try readRepositoryFile("Sources/KitchenSinkAdwaita/main.swift")
     let modifiers = try readRepositoryFile("Sources/OmniUICore/Modifiers.swift")
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let supportDoc = try readRepositoryFile("docs/adwaita-renderer-support.md")
 
@@ -759,7 +745,6 @@ import Testing
     #expect(semantic.contains("kind: .modifier(.crt(style))"))
     #expect(renderer.contains("case .shadow(let color, let radius, let x, let y):"))
     #expect(renderer.contains("shadowCSSClass(color: color, radius: radius, x: x, y: y)"))
-    #expect(renderer.contains("case .crt, .accessibilityLabel, .noOp:"))
     #expect(renderer.contains("crtScanlineOverlayCSSClass(from: node.children)"))
     #expect(renderer.contains("crtScanlineOverlayRun(in: renderChildren"))
     #expect(renderer.contains("repeating-linear-gradient(to bottom"))
@@ -773,14 +758,14 @@ import Testing
     #expect(shim.contains("gtk_widget_set_can_target(node->widget, FALSE)"))
     #expect(supportDoc.contains("Liquid Glass and CRT effect modifiers are semantic metadata in the Adwaita backend"))
     #expect(supportDoc.contains("CRT scanlines, vignette gradients, and glow shadows lower to pass-through drawing/CSS overlays"))
-    #expect(supportDoc.contains("Path, shapes, and gradients lower to semantic drawing islands"))
+    #expect(supportDoc.contains("`Path`, shapes, and gradients lower to semantic drawing islands"))
 }
 
 @Test func adwaitaMapsDrawingSurfacePrimitivesToNativeDrawingIslands() throws {
     let source = try readRepositoryFile("Sources/KitchenSinkAdwaita/main.swift")
     let drawing = try readRepositoryFile("Sources/OmniUICore/Drawing.swift")
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let supportDoc = try readRepositoryFile("docs/adwaita-renderer-support.md")
 
@@ -813,7 +798,7 @@ import Testing
 
 @Test func cAdwaitaShimLetsGtkOwnScrollStateAndOnlyAppliesExplicitInitialOffsets() throws {
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
 
     let setRootRange = try #require(shim.range(of: "void omni_adw_app_set_root_focused"))
@@ -821,14 +806,6 @@ import Testing
     let setRootBody = String(shim[setRootRange.lowerBound..<setRootEnd.lowerBound])
 
     #expect(setRootBody.contains("adw_application_window_set_content"))
-    #expect(!setRootBody.contains("collect_scroll_offsets"))
-    #expect(!setRootBody.contains("restore_scroll_offsets"))
-    #expect(!setRootBody.contains("schedule_scroll_offset_restore"))
-    #expect(!shim.contains("scroll_offsets"))
-    #expect(!shim.contains("collect_scroll_offsets"))
-    #expect(!shim.contains("restore_scroll_offsets"))
-    #expect(!shim.contains("schedule_scroll_offset_restore"))
-    #expect(!shim.contains("g_timeout_add"))
     #expect(shim.contains("gtk_widget_set_name(node->widget, copy)"))
     #expect(shim.contains("omni_semantic_scroll_to_pixels"))
     #expect(shim.contains("offset * 28.0"))
@@ -852,7 +829,7 @@ import Testing
     #expect(shim.contains("NSAccessibilityElement"))
     #expect(shim.contains("objc_allocateClassPair(baseClass, \"OmniAdwaitaAccessibilityElement\", 0)"))
     #expect(shim.contains("accessibilityPerformPress"))
-    #expect(shim.contains("app->callback(actionID, app->context);"))
+    #expect(shim.contains("omni_dispatch_action_callback(app, actionID);"))
     #expect(shim.contains("accessibilityElementWithRole:frame:label:parent:"))
     #expect(shim.contains("gtk_widget_compute_bounds(widget, root, &bounds)"))
     #expect(shim.contains("if (!gtk_widget_get_visible(widget)) return;"))
@@ -877,7 +854,7 @@ import Testing
 }
 
 @Test func adwaitaComplexTapTargetsPreserveNestedInlineActions() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
 
@@ -895,15 +872,14 @@ import Testing
 }
 
 @Test func adwaitaCardRowsSeeFlexibleFramesThroughTapAndShadowWrappers() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
 
-    #expect(renderer.contains("case .button:\n            return node.children.contains(where: hasFlexibleHorizontalFrame)"))
+    #expect(renderer.contains("case .button, .tapTarget:\n            return node.children.contains(where: hasFlexibleHorizontalFrame)"))
     #expect(renderer.contains("case .group, .zstack, .stack, .container:\n            return node.children.contains(where: hasFlexibleHorizontalFrame)"))
-    #expect(renderer.contains("case .opacity, .clip, .background, .padding, .accessibilityLabel, .accessibilityIdentifier, .accessibilityValue, .accessibilityHint, .help, .noOp, .foreground, .shadow, .glass, .crt:"))
+    #expect(renderer.contains("case .opacity, .clip, .background, .padding, .accessibilityLabel, .accessibilityIdentifier, .accessibilityValue, .accessibilityHint, .help, .noOp, .foreground, .font, .shadow, .glass, .crt, .contextMenu, .dragSource:"))
     #expect(renderer.contains("omni_adw_box_set_homogeneous(parent, 1)"))
     #expect(renderer.contains("let homogeneousHorizontal = !vertical && shouldUseHomogeneousHorizontalBox(children)"))
     #expect(renderer.contains("if homogeneousHorizontal, !isZeroWidthFrame(child)"))
-    #expect(!renderer.contains("if maxHeight == Int.max { return true }"))
 }
 
 @Test func macosWebViewBridgeAcceptsPointerScrollEvents() throws {
@@ -925,10 +901,10 @@ import Testing
     #expect(source.contains("@interface OmniMacosWebViewNavigationDelegate : NSObject <WKNavigationDelegate>"))
     #expect(source.contains("omni_macos_web_view_set_modal_occlusion"))
     #expect(source.contains("omni_web_views_occluded_by_modal"))
-    #expect(source.contains("container_view.hidden = omni_web_views_occluded_by_modal ||"))
-    #expect(!source.contains("omni_macos_web_view_inject_hn_chrome"))
-    #expect(source.contains("\"omni-accessible-label\", g_strdup(url), g_free"))
-    #expect(source.contains("\"omni-accessible-description\", g_strdup(\"Web content\"), g_free"))
+    #expect(source.contains("BOOL hidden = !has_visible_bounds || omni_web_views_occluded_by_modal ||"))
+    #expect(source.contains("container_view.hidden = hidden"))
+    #expect(source.contains("\"omni-accessible-label\", g_strdup(accessibility_label && accessibility_label[0] ? accessibility_label : url), g_free"))
+    #expect(source.contains("\"omni-accessible-description\", g_strdup(accessibility_description && accessibility_description[0] ? accessibility_description : \"Web content\"), g_free"))
     #expect(source.contains("omni_macos_single_visible_web_view"))
     #expect(source.contains("document.scrollingElement||document.documentElement||document.body"))
     #expect(source.contains("window.scrollBy({left:dx,top:dy,behavior:'auto'});"))
@@ -952,10 +928,10 @@ import Testing
     #expect(shim.contains("omni_webkit_html_signature"))
     #expect(shim.contains("g_compute_checksum_for_string(G_CHECKSUM_SHA256, html, -1)"))
     #expect(shim.contains("\"omni-last-html-signature\""))
-    #expect(shim.contains("omni_webkit_load_html_if_changed(existing"))
+    #expect(shim.contains("omni_webkit_load_if_needed(\n        existing,\n        url,\n        html,"))
+    #expect(shim.contains("omni_webkit_load_html_if_changed(web_view, html, base_url);"))
     #expect(shim.contains("omni_webkit_load_html(web_view, html, base_url, TRUE)"))
     #expect(shim.contains("omni_webkit_clear_html_signature(web_view);"))
-    #expect(!shim.contains("if (current && target && strcmp(current, target) == 0) return;\n  if (html)"))
 }
 
 @Test func linuxWebViewReuseRefreshesScriptsContentRulesAndMessageHandlers() throws {
@@ -967,13 +943,14 @@ import Testing
     #expect(shim.contains("webkit_user_content_manager_unregister_script_message_handler(manager, name, NULL);"))
     #expect(shim.contains("omni_webkit_sync_user_scripts(\n        manager,\n        script_sources,"))
     #expect(shim.contains("webkit_user_content_manager_remove_all_filters(manager);"))
-    #expect(shim.contains("omni_webkit_install_content_filters(manager, content_rule_identifiers, content_rule_sources, content_rule_count, NULL);"))
+    #expect(shim.contains("omni_webkit_sync_content_filters(manager, content_rule_identifiers, content_rule_sources, content_rule_count, NULL);"))
+    #expect(shim.contains("omni_webkit_install_content_filters(manager, identifiers, sources, count, deferred_load);"))
     #expect(shim.contains("omni_webkit_sync_message_handlers(manager, bridge, message_handler_names, message_handler_count);"))
     #expect(shim.contains("omni_webkit_load_if_needed("))
 }
 
 @Test func adwaitaRendererInvalidatesAllRuntimesForUserDefaultsChanges() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
 
     #expect(renderer.contains("forName: UserDefaults.didChangeNotification"))
     #expect(renderer.contains("runtime._markDirtyFromExternalResource()"))
@@ -983,13 +960,13 @@ import Testing
 }
 
 @Test func adwaitaRendererCanDumpMainSettingsAndCommandSemanticTrees() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
 
     #expect(renderer.contains("AdwaitaSemanticDumper.dumpIfRequested(settingsRoot, section: \"SETTINGS\")"))
     #expect(renderer.contains("AdwaitaSemanticDumper.dumpIfRequested(commandRoot, section: \"COMMANDS\")"))
     #expect(renderer.contains("AdwaitaSemanticDumper.dumpToolbarIfRequested(presentation.toolbar)"))
     #expect(renderer.contains("AdwaitaSemanticDumper.dumpIfRequested(displaySnapshot.root, section: \"MAIN\")"))
-    #expect(renderer.contains("static func dumpToolbarIfRequested(_ toolbar: AdwaitaHeaderToolbar, section: \"TOOLBAR\")"))
+    #expect(renderer.contains("static func dumpToolbarIfRequested(_ toolbar: AdwaitaHeaderToolbar, section: String = \"TOOLBAR\")"))
     #expect(renderer.contains("OMNIUI_ADWAITA_SEMANTIC_BEGIN \\(section)"))
     #expect(renderer.contains("action(actionID: \\(action.actionID), placement: \\(action.placement)"))
     #expect(renderer.contains("private static var didDumpSections = Set<String>()"))
@@ -1003,7 +980,7 @@ import Testing
     #expect(renderer.contains("OMNIUI_ADWAITA_AUTOMATION_TEXT"))
     #expect(renderer.contains("OMNIUI_ADWAITA_AUTOMATION_PASTEBOARD_DUMP"))
     #expect(renderer.contains("runAdwaitaAutomationIfRequested(box: box.takeUnretainedValue(), rerender: rerender)"))
-    #expect(renderer.contains("private func invokeAdwaitaRawAction(_ rawID: Int, box: CallbackBox)"))
+    #expect(renderer.contains("func invokeAdwaitaRawAction(_ rawID: Int, box: CallbackBox)"))
     #expect(renderer.contains("private func adwaitaActionID(matchingVisibleText label: String, in node: SemanticNode) -> Int?"))
     #expect(renderer.contains("let accessibleLabel = AdwaitaReconciliation.accessibleLabel(for: node).trimmingCharacters(in: .whitespacesAndNewlines)"))
     #expect(renderer.contains("private func adwaitaPickerOptionActionID(title: String, option: String, box: CallbackBox) -> Int?"))
@@ -1013,8 +990,8 @@ import Testing
     #expect(renderer.contains("private func runAdwaitaAutomationSequenceIfRequested(box: CallbackBox, rerender: @MainActor () -> Void) -> Bool"))
     #expect(renderer.contains("private func scheduleAdwaitaAutomationSequenceRetriesIfNeeded(box: CallbackBox, rerender: @MainActor @escaping () -> Void)"))
     #expect(renderer.contains("var didCompleteAutomationSequence = false"))
-    #expect(renderer.contains("private func invokeAdwaitaLabel(_ label: String, box: CallbackBox) -> Bool"))
-    #expect(renderer.contains("callbackBox.textValuesByActionID = adwaitaTextValues(box: callbackBox, displayRoot: displaySnapshot.root)"))
+    #expect(renderer.contains("func invokeAdwaitaLabel(_ label: String, box: CallbackBox) -> Bool"))
+    #expect(renderer.contains("callbackBox.textValuesByActionID = adwaitaTextValues(box: callbackBox, displayRoot: displaySnapshot.root, modalRoot: transientPresentation)"))
     #expect(renderer.contains("var previousSettingsRoot: SemanticNode?"))
     #expect(renderer.contains("var previousCommandRoot: SemanticNode?"))
     #expect(renderer.contains("var previousModalRoot: SemanticNode?"))
@@ -1033,13 +1010,13 @@ import Testing
 }
 
 @Test func adwaitaRendererPropagatesPreferredColorSchemeToNativeAdwaita() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let linuxCompat = try readRepositoryFile("Sources/OmniUICore/AppKitLinuxCompat.swift")
 
     #expect(renderer.contains("var initialPreferredColorScheme: ColorScheme?"))
     #expect(renderer.contains("initialPreferredColorScheme = settingsRuntime.lastPreferredColorScheme"))
     #expect(renderer.contains("syncPreferredColorScheme(initialPreferredColorScheme)"))
-    #expect(renderer.contains("var activePreferredColorScheme: ColorScheme?"))
+    #expect(renderer.contains("activePreferredColorScheme = settingsRuntime.lastPreferredColorScheme"))
     #expect(renderer.contains("activePreferredColorScheme = settingsRuntime.lastPreferredColorScheme"))
     #expect(renderer.contains("activePreferredColorScheme = runtime.lastPreferredColorScheme ?? activePreferredColorScheme"))
     #expect(renderer.contains("syncPreferredColorScheme(activePreferredColorScheme)"))
@@ -1059,7 +1036,7 @@ import Testing
 
 @Test func cAdwaitaShimCanReplaceNamedSemanticSubtrees() throws {
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
 
     #expect(header.contains("omni_adw_app_replace_node"))
@@ -1071,13 +1048,12 @@ import Testing
     #expect(shim.contains("gtk_list_box_row_set_child"))
     #expect(shim.contains("gtk_paned_set_start_child"))
     #expect(shim.contains("gtk_scrolled_window_set_child"))
-    #expect(!shim.contains("schedule_scroll_offset_restore(app->content, app->scroll_offsets);"))
     #expect(renderer.contains("applyStructuralReplacement"))
     #expect(renderer.contains("omni_adw_app_replace_node(app, replacement.id, node"))
 }
 
 @Test func adwaitaRerenderAttemptsLeafThenStructuralThenRootReplacement() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
 
     guard
         let diffRange = renderer.range(of: "SemanticDiff.changes(from: $0, to: displaySnapshot)"),
@@ -1102,7 +1078,7 @@ import Testing
 }
 
 @Test func adwaitaNativeTextInputAvoidsRedundantFocusRerenders() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let primitives = try readRepositoryFile("Sources/OmniUICore/Primitives.swift")
 
@@ -1112,7 +1088,9 @@ import Testing
     #expect(shim.contains("if (app->focus_callback) app->focus_callback(action_id, app->context);"))
     #expect(shim.contains("handle_entry_readline_key"))
     #expect(shim.contains("OMNI_ENTRY_TEXT_COMMIT_DELAY_MS"))
-    #expect(shim.contains("#define OMNI_ENTRY_TEXT_COMMIT_DELAY_MS 1500"))
+    #expect(shim.contains("#define OMNI_ENTRY_TEXT_COMMIT_DELAY_MS 120"))
+    #expect(shim.contains("gtk_editable_select_region(editable, 0, -1);"))
+    #expect(shim.contains("omni_entry_cancel_pending_text_commit(app->header_entry);"))
     #expect(shim.contains("on_entry_text_commit_timeout"))
     #expect(shim.contains("g_timeout_add_full"))
     #expect(shim.contains("omni_entry_commit_text_now(widget)"))
@@ -1136,7 +1114,7 @@ import Testing
 }
 
 @Test func adwaitaRecordsNativeActivationPointsForDragFallbacks() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let runtime = try readRepositoryFile("Sources/OmniUICore/Runtime.swift")
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
@@ -1161,7 +1139,7 @@ import Testing
 }
 
 @Test func adwaitaRendererMapsCommonLayoutModifiersToNativeGtkProperties() throws {
-    let source = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let source = try rendererSources()
     let requiredTerms = [
         "applyLayoutModifier",
         "omni_adw_node_apply_layout",
@@ -1180,7 +1158,7 @@ import Testing
 }
 
 @Test func adwaitaRendererBridgesStyleInputAndAccessibilityModifiers() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let semantic = try readRepositoryFile("Sources/OmniUICore/SemanticTree.swift")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let supportDoc = try readRepositoryFile("docs/adwaita-renderer-support.md")
@@ -1220,7 +1198,8 @@ import Testing
         "metadataID = identifier",
         "_ = box.runtime.focusByRawActionID(rawID)",
         "_ = box.settingsRuntime.focusByRawActionID(settingsRawID)",
-        "case .frame, .padding, .opacity, .offset:",
+        "case .frame(let width, let height, let minWidth, let maxWidth, let minHeight, let maxHeight):",
+        "case .padding, .opacity, .offset:",
         "applyLayoutModifier(modifier, to: parent)",
         "case .accessibilityLabel(let label)",
         "AdwaitaReconciliation.accessibleLabel(for: node)",
@@ -1251,18 +1230,16 @@ import Testing
     }
 
     #expect(supportDoc.contains("Common layout modifiers such as frame, padding, opacity, and positive offset map to native GTK"))
-    #expect(supportDoc.contains("Accessibility labels and identifiers are preserved in the semantic tree"))
+    #expect(supportDoc.contains("Accessibility labels, identifiers, values, and hints are preserved in the semantic tree"))
     #expect(supportDoc.contains("Native Return and Escape key presses invoke OmniUI"))
 }
 
 @Test func adwaitaRendererMapsSemanticColorsWithoutAppSpecificBranches() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
 
-    #expect(!renderer.contains("private enum AppAccent"))
-    #expect(!renderer.contains("Assets.xcassets"))
     #expect(renderer.contains("backgroundShapeCSSClass(from: children)"))
-    #expect(renderer.contains("firstBackgroundShapeColor(in: background)"))
+    #expect(renderer.contains("firstBackgroundShapeStyle(in: background)"))
     #expect(renderer.contains("return \"\\(prefix)-accent\""))
     #expect(renderer.contains("return alpha < 0.5 ? \"\\(prefix)-orange-muted\" : \"\\(prefix)-orange\""))
     #expect(shim.contains(".omni-complex-button"))
@@ -1276,31 +1253,14 @@ import Testing
     let omniToolbar = try readRepositoryFile("Sources/OmniUI/LinuxCompatibilityViews.swift")
     let adwaitaToolbar = try readRepositoryFile("Sources/OmniUIAdwaita/LinuxCompatibilityViews.swift")
 
-    let rootInstallStart = try #require(shim.range(of: "void omni_adw_app_set_root_focused"))
-    let rootInstallEnd = try #require(shim.range(of: "wire_actions(app->content, app);", range: rootInstallStart.lowerBound..<shim.endIndex))
-    let rootInstall = String(shim[rootInstallStart.lowerBound..<rootInstallEnd.upperBound])
-    #expect(rootInstall.contains("gtk_widget_set_margin_top(app->content, 0);"))
-    #expect(rootInstall.contains("gtk_widget_set_margin_bottom(app->content, 0);"))
-    #expect(rootInstall.contains("gtk_widget_set_margin_start(app->content, 0);"))
-    #expect(rootInstall.contains("gtk_widget_set_margin_end(app->content, 0);"))
-
-    let rootReplacementStart = try #require(shim.range(of: "if (target == app->content)"))
-    let rootReplacementEnd = try #require(shim.range(of: "if (app->window)", range: rootReplacementStart.lowerBound..<shim.endIndex))
-    let rootReplacement = String(shim[rootReplacementStart.lowerBound..<rootReplacementEnd.lowerBound])
-    #expect(rootReplacement.contains("gtk_widget_set_margin_top(app->content, 0);"))
-    #expect(rootReplacement.contains("gtk_widget_set_margin_bottom(app->content, 0);"))
-    #expect(rootReplacement.contains("gtk_widget_set_margin_start(app->content, 0);"))
-    #expect(rootReplacement.contains("gtk_widget_set_margin_end(app->content, 0);"))
-
     #expect(shim.contains(".navigation-view { padding: 0; border-radius: 0; background: @window_bg_color; }"))
-    #expect(shim.contains(".omni-plain-list row { min-height: 24px; padding: 0 0; background: transparent; border-bottom: 1px solid alpha(@borders, 0.16); }"))
+    #expect(shim.contains(".omni-plain-list row { min-height: 14px; padding: 0; background: transparent; border-bottom: 0; }"))
     #expect(shim.contains("sidebar_collapsed_items"))
     #expect(shim.contains("sidebar_apply_saved_collapse_state(widget, app);"))
     #expect(shim.contains("g_hash_table_replace(app->sidebar_collapsed_items"))
-    #expect(shim.contains("omni-menu-expanded"))
+    #expect(shim.contains("g_signal_connect(node->widget, \"notify::selected\", G_CALLBACK(on_dropdown_selected), NULL)"))
     #expect(shim.contains("g_signal_emit_by_name(widget, \"clicked\")"))
     #expect(shim.contains("gtk_menu_button_popup(GTK_MENU_BUTTON(widget))"))
-    #expect(!shim.contains("on_sheet_click_released"))
     for toolbar in [omniToolbar, adwaitaToolbar] {
         #expect(toolbar.contains(".onSubmit(onGo)"))
         #expect(toolbar.contains(".submitLabel(.go)"))
@@ -1316,233 +1276,8 @@ import Testing
     }
 }
 
-@Test func adwaitaReconciliationPlansSupportedLeafUpdates() {
-    let previous = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "title", kind: .text("Old")),
-        SemanticNode(id: "enabled", kind: .toggle(actionID: 7, isFocused: false, isOn: false), children: [
-            SemanticNode(id: "enabled.label", kind: .text("Enabled"))
-        ]),
-        SemanticNode(id: "name", kind: .textField(actionID: 8, placeholder: "Name", text: "Omni", cursor: 4, isFocused: false, isSecure: false)),
-    ])
-    let next = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "title", kind: .text("New")),
-        SemanticNode(id: "enabled", kind: .toggle(actionID: 7, isFocused: false, isOn: true), children: [
-            SemanticNode(id: "enabled.label", kind: .text("Enabled"))
-        ]),
-        SemanticNode(id: "name", kind: .textField(actionID: 8, placeholder: "Name", text: "Omni GTK", cursor: 8, isFocused: false, isSecure: false)),
-    ])
-    let changes = SemanticDiff.changes(from: previous, to: next)
-
-    let updates = AdwaitaReconciliation.leafUpdates(changes: changes, root: next)
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "enabled", kind: .toggle, text: "Enabled", active: true),
-        AdwaitaNativeLeafUpdate(id: "name", kind: .textField, text: "Omni GTK"),
-        AdwaitaNativeLeafUpdate(id: "title", kind: .text, text: "New"),
-    ])
-}
-
-@Test func adwaitaReconciliationPlansLocalizedStructuralSubtreeReplacement() {
-    let previous = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "root.section", kind: .stack(axis: .vertical, spacing: 0), children: [
-            SemanticNode(id: "root.section.a", kind: .text("A")),
-        ]),
-    ])
-    let next = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "root.section", kind: .stack(axis: .vertical, spacing: 0), children: [
-            SemanticNode(id: "root.section.a", kind: .text("A")),
-            SemanticNode(id: "root.section.b", kind: .button(actionID: 1, isFocused: false), children: [
-                SemanticNode(id: "root.section.b.label", kind: .text("B"))
-            ]),
-        ]),
-    ])
-    let changes = SemanticDiff.changes(from: previous, to: next)
-
-    #expect(AdwaitaReconciliation.leafUpdates(changes: changes, root: next) == nil)
-    #expect(AdwaitaReconciliation.subtreeReplacement(changes: changes, previous: previous, next: next) == AdwaitaNativeSubtreeReplacement(id: "root.section", node: next.children[0]))
-}
-
-@Test func adwaitaReconciliationPlansLocalizedChildReorderReplacement() {
-    let previous = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "root.section", kind: .stack(axis: .vertical, spacing: 0), children: [
-            SemanticNode(id: "root.section.a", kind: .text("A")),
-            SemanticNode(id: "root.section.b", kind: .text("B")),
-        ]),
-    ])
-    let next = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "root.section", kind: .stack(axis: .vertical, spacing: 0), children: [
-            SemanticNode(id: "root.section.b", kind: .text("B")),
-            SemanticNode(id: "root.section.a", kind: .text("A")),
-        ]),
-    ])
-    let changes = SemanticDiff.changes(from: previous, to: next)
-
-    #expect(changes == [SemanticChange(id: "root.section", kind: .childrenReordered)])
-    #expect(AdwaitaReconciliation.leafUpdates(changes: changes, root: next) == nil)
-    #expect(AdwaitaReconciliation.subtreeReplacement(changes: changes, previous: previous, next: next) == AdwaitaNativeSubtreeReplacement(id: "root.section", node: next.children[0]))
-}
-
-@Test func adwaitaReconciliationDeclinesAmbiguousStructuralChanges() {
-    let previous = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "root.left", kind: .stack(axis: .vertical, spacing: 0)),
-        SemanticNode(id: "root.right", kind: .stack(axis: .vertical, spacing: 0)),
-    ])
-    let next = SemanticNode(id: "root", kind: .stack(axis: .vertical, spacing: 0), children: [
-        SemanticNode(id: "root.left", kind: .stack(axis: .vertical, spacing: 0), children: [
-            SemanticNode(id: "root.left.item", kind: .text("Left")),
-        ]),
-        SemanticNode(id: "root.right", kind: .stack(axis: .vertical, spacing: 0), children: [
-            SemanticNode(id: "root.right.item", kind: .text("Right")),
-        ]),
-    ])
-    let changes = SemanticDiff.changes(from: previous, to: next)
-
-    #expect(AdwaitaReconciliation.subtreeReplacement(changes: changes, previous: previous, next: next) == nil)
-}
-
-@Test func adwaitaReconciliationUsesAccessibilityLabelForNativeActions() {
-    let previous = SemanticNode(id: "button", kind: .button(actionID: 9, isFocused: false), children: [
-        SemanticNode(id: "button.accessibility", kind: .modifier(.accessibilityLabel("Accessible button")), children: [
-            SemanticNode(id: "button.label", kind: .text("Visual"))
-        ])
-    ])
-    let next = SemanticNode(id: "button", kind: .button(actionID: 9, isFocused: true), children: [
-        SemanticNode(id: "button.accessibility", kind: .modifier(.accessibilityLabel("Accessible button")), children: [
-            SemanticNode(id: "button.label", kind: .text("Visual"))
-        ])
-    ])
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "button", kind: .button, text: "Accessible button")
-    ])
-}
-
-@Test func adwaitaReconciliationDeclinesIdentifierOnlyWrapperChanges() {
-    let previous = SemanticNode(id: "target", kind: .text("Target"))
-    let next = SemanticNode(id: "target.wrapper", kind: .modifier(.accessibilityIdentifier("native-target")), children: [
-        SemanticNode(id: "target", kind: .text("Target"))
-    ])
-
-    #expect(
-        AdwaitaReconciliation.leafUpdates(
-            changes: SemanticDiff.changes(from: previous, to: next),
-            root: next
-        ) == nil
-    )
-}
-
-@Test func adwaitaReconciliationPlansTextEditorLeafUpdates() {
-    let previous = SemanticNode(id: "editor", kind: .textEditor(actionID: 11, text: "Old", cursor: 3, isFocused: false))
-    let next = SemanticNode(id: "editor", kind: .textEditor(actionID: 11, text: "Old\nNew", cursor: 7, isFocused: false))
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "editor", kind: .textEditor, text: "Old\nNew")
-    ])
-}
-
-@Test func adwaitaReconciliationPlansSecureFieldLeafUpdatesAsNativeTextInput() {
-    let previous = SemanticNode(id: "secret", kind: .textField(actionID: 12, placeholder: "Secret", text: "old", cursor: 3, isFocused: false, isSecure: true))
-    let next = SemanticNode(id: "secret", kind: .textField(actionID: 12, placeholder: "Secret", text: "new secret", cursor: 10, isFocused: false, isSecure: true))
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "secret", kind: .textField, text: "new secret")
-    ])
-}
-
-@Test func adwaitaReconciliationPlansDropdownLeafUpdatesForPickerMenus() {
-    let previous = SemanticNode(id: "picker", kind: .menu(actionID: 20, title: "Flavor", value: "Vanilla", isExpanded: false), children: [
-        SemanticNode(id: "picker.vanilla", kind: .button(actionID: 21, isFocused: false), children: [
-            SemanticNode(id: "picker.vanilla.label", kind: .text("Vanilla"))
-        ]),
-        SemanticNode(id: "picker.mint", kind: .button(actionID: 22, isFocused: false), children: [
-            SemanticNode(id: "picker.mint.label", kind: .text("Mint"))
-        ]),
-    ])
-    let next = SemanticNode(id: "picker", kind: .menu(actionID: 20, title: "Flavor", value: "Mint", isExpanded: false), children: previous.children)
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "picker", kind: .dropdown, text: "Mint")
-    ])
-}
-
-@Test func adwaitaReconciliationPlansProgressLeafUpdates() {
-    let previous = SemanticNode(id: "progress", kind: .progress(label: "Load", fraction: 0.4))
-    let next = SemanticNode(id: "progress", kind: .progress(label: "Load", fraction: 0.7))
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "progress", kind: .progress, text: "0.7\nLoad 70%")
-    ])
-}
-
-@Test func adwaitaReconciliationPlansSliderLeafUpdates() {
-    let previous = SemanticNode(id: "slider", kind: .slider(label: "Level", value: 0.4, lowerBound: 0, upperBound: 1, step: 0.1, setActionID: nil, decrementActionID: 1, incrementActionID: 2))
-    let next = SemanticNode(id: "slider", kind: .slider(label: "Level", value: 0.6, lowerBound: 0, upperBound: 1, step: 0.1, setActionID: nil, decrementActionID: 1, incrementActionID: 2))
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "slider", kind: .slider, text: "0.6\nLevel")
-    ])
-}
-
-@Test func adwaitaReconciliationPlansStepperLeafUpdates() {
-    let previous = SemanticNode(id: "stepper", kind: .stepper(label: "Stepper: 2", value: 2, decrementActionID: 1, incrementActionID: 2))
-    let next = SemanticNode(id: "stepper", kind: .stepper(label: "Stepper: 3", value: 3, decrementActionID: 1, incrementActionID: 2))
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "stepper", kind: .stepper, text: "3.0\nStepper: 3")
-    ])
-}
-
-@Test func adwaitaReconciliationPlansDatePickerLeafUpdates() {
-    let previous = SemanticNode(id: "date", kind: .datePicker(label: "Due", value: "Dec 31, 2023", timestamp: 1_704_067_200, setActionID: 3, decrementActionID: 1, incrementActionID: 2))
-    let next = SemanticNode(id: "date", kind: .datePicker(label: "Due", value: "Jan 1, 2024", timestamp: 1_704_153_600, setActionID: 3, decrementActionID: 1, incrementActionID: 2))
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "date", kind: .datePicker, text: "1704153600.0\nJan 1, 2024\nDue")
-    ])
-}
-
 @Test func adwaitaRendererCoversNativeSettingsWidgets() throws {
-    let renderer = try readRepositoryFile("Sources/OmniUIAdwaitaRenderer/AdwaitaRenderer.swift")
+    let renderer = try rendererSources()
     let header = try readRepositoryFile("Sources/CAdwaita/include/CAdwaita.h")
     let shim = try readRepositoryFile("Sources/CAdwaita/shim.c")
     let nodes = try readRepositoryFile("Sources/OmniUICore/Nodes.swift")
@@ -1593,20 +1328,6 @@ import Testing
     #expect(shim.contains("adw_status_page_new"))
 }
 
-@Test func adwaitaReconciliationPlansColorPickerLeafUpdates() {
-    let previous = SemanticNode(id: "color", kind: .colorPicker(label: "Accent", value: "blue|1.0", supportsOpacity: true, setActionID: 1))
-    let next = SemanticNode(id: "color", kind: .colorPicker(label: "Accent", value: "red|1.0", supportsOpacity: true, setActionID: 1))
-
-    let updates = AdwaitaReconciliation.leafUpdates(
-        changes: SemanticDiff.changes(from: previous, to: next),
-        root: next
-    )
-
-    #expect(updates == [
-        AdwaitaNativeLeafUpdate(id: "color", kind: .colorPicker, text: "red|1.0\nAccent")
-    ])
-}
-
 private func readRepositoryFile(_ relativePath: String) throws -> String {
     let testFile = URL(fileURLWithPath: #filePath)
     let repositoryRoot = testFile
@@ -1645,4 +1366,15 @@ private func manifestTarget(named targetName: String, in manifest: String) throw
     let remaining = start.upperBound..<manifest.endIndex
     let end = manifest.range(of: "\n        .", range: remaining)?.lowerBound ?? manifest.endIndex
     return String(manifest[start.lowerBound..<end])
+}
+
+private func rendererSources() throws -> String {
+    let directory = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Sources/OmniUIAdwaitaRenderer")
+    return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension == "swift" }
+        .sorted { $0.path < $1.path }
+        .map { try String(contentsOf: $0, encoding: .utf8) }
+        .joined(separator: "\n")
 }

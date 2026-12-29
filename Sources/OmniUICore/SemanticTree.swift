@@ -1,5 +1,15 @@
 import Foundation
 
+// Carry GTK styling separately from accessible names and control labels.
+// Other semantic renderers can ignore this presentation hint.
+private struct AdwaitaStyleHint: Hashable { let classes: String }
+
+public extension View {
+    func adwaitaStyle(_ classes: String) -> some View {
+        tag(AdwaitaStyleHint(classes: classes))
+    }
+}
+
 public struct SemanticSnapshot: Sendable {
     public let root: SemanticNode
     public let size: _Size
@@ -98,30 +108,81 @@ public enum SemanticDiff {
     }
 
     public static func changes(from previous: SemanticNode, to next: SemanticNode) -> [SemanticChange] {
+        var fastChanges: [SemanticChange] = []
+        if collectSameStructureChanges(from: previous, to: next, into: &fastChanges) {
+            if fastChanges.count > 1 {
+                fastChanges.sort { $0.id < $1.id }
+            }
+            return fastChanges
+        }
+
         var previousByID: [String: SemanticNode] = [:]
         var nextByID: [String: SemanticNode] = [:]
         index(previous, into: &previousByID)
         index(next, into: &nextByID)
 
-        let previousIDs = Set(previousByID.keys)
-        let nextIDs = Set(nextByID.keys)
+        var inserted: [String] = []
+        var removed: [String] = []
+        var modified: [SemanticChange] = []
 
-        var changes: [SemanticChange] = []
-        for id in nextIDs.subtracting(previousIDs).sorted() {
-            changes.append(SemanticChange(id: id, kind: .inserted))
+        for id in nextByID.keys where previousByID[id] == nil {
+            inserted.append(id)
         }
-        for id in previousIDs.subtracting(nextIDs).sorted() {
-            changes.append(SemanticChange(id: id, kind: .removed))
-        }
-        for id in previousIDs.intersection(nextIDs).sorted() {
-            guard let previousNode = previousByID[id], let nextNode = nextByID[id] else { continue }
+        for (id, previousNode) in previousByID {
+            guard let nextNode = nextByID[id] else {
+                removed.append(id)
+                continue
+            }
             if previousNode.kind != nextNode.kind {
-                changes.append(SemanticChange(id: id, kind: .updated))
-            } else if previousNode.children.map(\.id) != nextNode.children.map(\.id) {
-                changes.append(SemanticChange(id: id, kind: .childrenReordered))
+                modified.append(SemanticChange(id: id, kind: .updated))
+            } else if !childrenIDsMatch(previousNode.children, nextNode.children) {
+                modified.append(SemanticChange(id: id, kind: .childrenReordered))
             }
         }
+
+        if inserted.count > 1 { inserted.sort() }
+        if removed.count > 1 { removed.sort() }
+        if modified.count > 1 { modified.sort { $0.id < $1.id } }
+
+        var changes: [SemanticChange] = []
+        changes.reserveCapacity(inserted.count + removed.count + modified.count)
+        for id in inserted {
+            changes.append(SemanticChange(id: id, kind: .inserted))
+        }
+        for id in removed {
+            changes.append(SemanticChange(id: id, kind: .removed))
+        }
+        changes.append(contentsOf: modified)
         return changes
+    }
+
+    private static func collectSameStructureChanges(
+        from previous: SemanticNode,
+        to next: SemanticNode,
+        into changes: inout [SemanticChange]
+    ) -> Bool {
+        guard previous.id == next.id, previous.children.count == next.children.count else {
+            return false
+        }
+        if previous.kind != next.kind {
+            changes.append(SemanticChange(id: next.id, kind: .updated))
+        }
+        for index in previous.children.indices {
+            if !collectSameStructureChanges(from: previous.children[index], to: next.children[index], into: &changes) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func childrenIDsMatch(_ lhs: [SemanticNode], _ rhs: [SemanticNode]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for index in lhs.indices {
+            if lhs[index].id != rhs[index].id {
+                return false
+            }
+        }
+        return true
     }
 
     private static func index(_ node: SemanticNode, into nodes: inout [String: SemanticNode]) {
@@ -282,6 +343,10 @@ enum SemanticLowerer {
             }
             return SemanticNode(id: path, kind: .menu(actionID: id.raw, title: title, value: value, isExpanded: expanded), children: itemNodes)
         case .tagged(let value, let child):
+            if let style = value.base as? AdwaitaStyleHint {
+                return SemanticNode(id: path, kind: .modifier(.noOp("adwaita:" + style.classes)),
+                                    children: [lower(child, path: path + ".content")])
+            }
             if let role = value.base as? _DisabledControlRole {
                 let lowered = lower(child, path: path + ".content")
                 let label = disabledControlLabel(in: lowered)

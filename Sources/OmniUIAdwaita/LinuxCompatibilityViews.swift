@@ -7,7 +7,7 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
     private var isURLFocused: FocusState<Bool>.Binding
     private let homeURL: URL
     private let shareThroughProxy: Bool
-    private let backwardStack: BackwardStack
+    private let canGoBack: Bool
     private let forwardStack: ForwardStack
     private let currentHost: String
     @Binding private var showAddBookmark: Bool
@@ -27,6 +27,7 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
         homeURL: URL,
         shareThroughProxy: Bool,
         backwardStack: BackwardStack,
+        canGoBack: Bool? = nil,
         forwardStack: ForwardStack,
         currentHost: String,
         showAddBookmark: Binding<Bool>,
@@ -44,7 +45,7 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
         self.isURLFocused = isURLFocused
         self.homeURL = homeURL
         self.shareThroughProxy = shareThroughProxy
-        self.backwardStack = backwardStack
+        self.canGoBack = canGoBack ?? (backwardStack.count >= 2)
         self.forwardStack = forwardStack
         self.currentHost = currentHost
         self._showAddBookmark = showAddBookmark
@@ -66,6 +67,8 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
                     .labelStyle(.iconOnly)
             }
             .keyboardShortcut("r", modifiers: [.command])
+            .help("Home (Ctrl+R)")
+            .accessibilityLabel("Home")
             .accessibilityIdentifier("home-button")
 
             Button(action: onBack) {
@@ -73,16 +76,20 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
                     .labelStyle(.iconOnly)
             }
             .keyboardShortcut("[", modifiers: [.command])
-            .disabled(backwardStack.count < 2)
+            .help("Back (Ctrl+[)")
+            .accessibilityLabel("Back")
             .accessibilityIdentifier("back-button")
+            .disabled(!canGoBack)
 
             Button(action: onForward) {
                 Label("Forward", systemImage: "chevron.right")
                     .labelStyle(.iconOnly)
             }
             .keyboardShortcut("]", modifiers: [.command])
-            .disabled(forwardStack.isEmpty)
+            .help("Forward (Ctrl+])")
+            .accessibilityLabel("Forward")
             .accessibilityIdentifier("forward-button")
+            .disabled(forwardStack.isEmpty)
 
             TextField("Enter a URL", text: $url)
                 .focused(isURLFocused)
@@ -92,27 +99,37 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
                 .textContentType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled(true)
-                .padding(10)
                 .frame(minWidth: 180)
+                .frame(maxWidth: .infinity)
+                .help("Gopher address (Ctrl+L)")
+                .accessibilityLabel("Gopher address")
                 .accessibilityIdentifier("url-field")
 
             Button(action: { showAddBookmark = true }) {
                 Label("Add Bookmark", systemImage: "bookmark.fill")
                     .labelStyle(.iconOnly)
             }
-            .disabled(currentHost.isEmpty)
+            .keyboardShortcut("d", modifiers: [.command])
+            .help("Add Bookmark (Ctrl+D)")
+            .accessibilityLabel("Add Bookmark")
             .accessibilityIdentifier("add-bookmark-button")
+            .disabled(currentHost.isEmpty)
 
             Button(action: { showBookmarks = true }) {
                 Label("Bookmarks", systemImage: "book")
                     .labelStyle(.iconOnly)
             }
+            .keyboardShortcut("b", modifiers: [.command, .shift])
+            .help("Bookmarks and History (Ctrl+Shift+B)")
+            .accessibilityLabel("Bookmarks and History")
             .accessibilityIdentifier("bookmarks-history-button")
 
             ShareLink(item: shareURL) {
                 Label("Share", systemImage: "square.and.arrow.up")
                     .labelStyle(.iconOnly)
             }
+            .help("Share")
+            .accessibilityLabel("Share")
             .accessibilityIdentifier("share-button")
 
             Button(action: { showPreferences = true }) {
@@ -120,6 +137,8 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
                     .labelStyle(.iconOnly)
             }
             .keyboardShortcut(",", modifiers: [.command])
+            .help("Settings (Ctrl+,)")
+            .accessibilityLabel("Settings")
             .accessibilityIdentifier("settings-button")
 
             Button("Go", action: onGo)
@@ -127,7 +146,8 @@ public struct macOSToolbarView<BackwardStack: Collection, ForwardStack: Collecti
                 .accessibilityIdentifier("go-button")
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
+        .adwaitaStyle("omni-bottom-bar")
     }
 
     private var shareURL: URL {

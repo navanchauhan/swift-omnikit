@@ -1,0 +1,10 @@
+module CDarwinPOSIX [system] {
+    header "fcntl-bridge.h"
+    export *
+}
+
+module OmniDarwin [system] {
+    module POSIX {
+        module fcntl { export CDarwinPOSIX }
+    }
+}

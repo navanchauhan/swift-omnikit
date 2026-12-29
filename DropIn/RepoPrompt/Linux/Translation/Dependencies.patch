@@ -1,0 +1,184 @@
+diff --git a/Packages/RepoPromptAgentProviders/Package.swift b/Packages/RepoPromptAgentProviders/Package.swift
+index ed50fd14..8eac79cd 100644
+--- a/Packages/RepoPromptAgentProviders/Package.swift
++++ b/Packages/RepoPromptAgentProviders/Package.swift
+@@ -1,3 +1,3 @@
+-// swift-tools-version: 6.2
++// swift-tools-version: 6.1
+ import PackageDescription
+ 
+@@ -15,12 +15,15 @@ let package = Package(
+             name: "RepoPromptClaudeCompatibleProvider",
+             path: "Sources/RepoPromptClaudeCompatibleProvider",
+-            swiftSettings: [.define("DEBUG", .when(configuration: .debug))]
++            swiftSettings: [
++                .swiftLanguageMode(.v5),
++                .define("DEBUG", .when(configuration: .debug)),
++            ]
+         ),
+         .testTarget(
+             name: "RepoPromptClaudeCompatibleProviderTests",
+             dependencies: ["RepoPromptClaudeCompatibleProvider"],
+-            path: "Tests/RepoPromptClaudeCompatibleProviderTests"
++            path: "Tests/RepoPromptClaudeCompatibleProviderTests",
++            swiftSettings: [.swiftLanguageMode(.v5)]
+         )
+-    ],
+-    swiftLanguageModes: [.v5]
++    ]
+ )
+diff --git a/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeProviderJSONValue.swift b/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeProviderJSONValue.swift
+index 53b7dc80..5d060557 100644
+--- a/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeProviderJSONValue.swift
++++ b/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeProviderJSONValue.swift
+@@ -1,2 +1,3 @@
++import CoreFoundation
+ import Foundation
+ 
+diff --git a/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeSDKNDJSONTranslator.swift b/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeSDKNDJSONTranslator.swift
+index af9007a3..055bc225 100644
+--- a/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeSDKNDJSONTranslator.swift
++++ b/Packages/RepoPromptAgentProviders/Sources/RepoPromptClaudeCompatibleProvider/ClaudeSDKNDJSONTranslator.swift
+@@ -1,2 +1,3 @@
++import CoreFoundation
+ import Foundation
+ 
+diff --git a/Sources/RepoPromptC/include/wildmatch.h b/Sources/RepoPromptC/include/wildmatch.h
+index 0fca9f5d..64bb8177 100644
+--- a/Sources/RepoPromptC/include/wildmatch.h
++++ b/Sources/RepoPromptC/include/wildmatch.h
+@@ -40,4 +40,6 @@
+ #define _WILDMATCH_H_
+ 
++#include <stdbool.h>
++
+ #ifdef __cplusplus
+ extern "C" {
+@@ -73,8 +75,17 @@ extern "C" {
+ 
+ int wildmatch(const char *pattern, const char *string, int flags);
+-
+-/* Swift-friendly wrapper implemented by repo_wildmatch_wrapper.c. */
+ int repo_wildmatch(const char *pattern, const char *text, unsigned int flags);
+ 
++typedef struct {
++    char pattern[1024];
++    bool is_negation;
++    bool directory_only;
++    bool absolute;
++} repo_gitignore_pattern;
++
++int repo_gitignore_match_anchored(const char *pattern, const char *path);
++int repo_gitignore_match_anywhere(const char *pattern, const char *path);
++bool repo_parse_gitignore_line(const char *line, repo_gitignore_pattern *result);
++
+ #ifdef __cplusplus
+ }
+diff --git a/Sources/RepoPromptC/src/wildmatch/repo_wildmatch_wrapper.c b/Sources/RepoPromptC/src/wildmatch/repo_wildmatch_wrapper.c
+index 2f8176e6..5314e9ff 100644
+--- a/Sources/RepoPromptC/src/wildmatch/repo_wildmatch_wrapper.c
++++ b/Sources/RepoPromptC/src/wildmatch/repo_wildmatch_wrapper.c
+@@ -192,12 +192,4 @@ void repo_normalize_pattern(char *dest, const char *src, size_t dest_size)
+ }
+ 
+-/* Parsed pattern structure for Swift interop */
+-typedef struct {
+-    char pattern[1024];
+-    bool is_negation;
+-    bool directory_only;
+-    bool absolute;
+-} repo_gitignore_pattern;
+-
+ static void trim_trailing_whitespace_preserving_escapes(char *text)
+ {
+@@ -293,3 +285,3 @@ bool repo_parse_gitignore_line(const char *line, repo_gitignore_pattern *result)
+     /* Don't process empty patterns */
+     return result->pattern[0] != '\0';
+-}
+\ No newline at end of file
++}
+diff --git a/Sources/RepoPromptCodeMapCore/Extraction/CodeMapGenerator.swift b/Sources/RepoPromptCodeMapCore/Extraction/CodeMapGenerator.swift
+index 8a6b21b2..407c62c7 100644
+--- a/Sources/RepoPromptCodeMapCore/Extraction/CodeMapGenerator.swift
++++ b/Sources/RepoPromptCodeMapCore/Extraction/CodeMapGenerator.swift
+@@ -7,5 +7,7 @@
+ 
+ import Foundation
+-#if CODEMAP_PERF_SIGNPOSTS
++#if os(Linux)
++    import OSLog
++#elseif CODEMAP_PERF_SIGNPOSTS
+     import os
+ #endif
+diff --git a/Sources/RepoPromptDomainRuntime/Diffing/EditFlowPerf.swift b/Sources/RepoPromptDomainRuntime/Diffing/EditFlowPerf.swift
+index ac736866..ff15fc41 100644
+--- a/Sources/RepoPromptDomainRuntime/Diffing/EditFlowPerf.swift
++++ b/Sources/RepoPromptDomainRuntime/Diffing/EditFlowPerf.swift
+@@ -4,5 +4,5 @@ import RepoPromptShared
+     import Synchronization
+ #endif
+-#if DEBUG || EDIT_FLOW_PERF
++#if (DEBUG || EDIT_FLOW_PERF) && !os(Linux)
+     import os
+ #endif
+@@ -27,5 +27,5 @@ package enum EditFlowPerf {
+     package static var currentFileSystemPublicationCorrelation: LifecycleCorrelation?
+ 
+-    #if DEBUG || EDIT_FLOW_PERF
++    #if (DEBUG || EDIT_FLOW_PERF) && !os(Linux)
+         package struct IntervalState {
+             let signpostState: OSSignpostIntervalState?
+@@ -1241,5 +1241,5 @@ package enum EditFlowPerf {
+     #endif
+ 
+-    #if DEBUG || EDIT_FLOW_PERF
++    #if (DEBUG || EDIT_FLOW_PERF) && !os(Linux)
+         private static let signposter = OSSignposter(subsystem: "com.repoprompt.edit-flow", category: "perf")
+         private static let logger = Logger(subsystem: "com.repoprompt.edit-flow", category: "perf")
+@@ -1472,5 +1472,7 @@ package enum EditFlowPerf {
+ 
+         @inline(__always)
+-        package static func makeLifecycleCorrelationIfActive() -> LifecycleCorrelation? {
++        package static func makeLifecycleCorrelationIfActive(
++            requestIdentity: MCPRequestTimelineIdentity? = MCPRequestTimelineContext.current
++        ) -> LifecycleCorrelation? {
+             nil
+         }
+diff --git a/Sources/RepoPromptDomainRuntime/DomainPersistence.swift b/Sources/RepoPromptDomainRuntime/DomainPersistence.swift
+index fcc86bb1..93a237a6 100644
+--- a/Sources/RepoPromptDomainRuntime/DomainPersistence.swift
++++ b/Sources/RepoPromptDomainRuntime/DomainPersistence.swift
+@@ -1,5 +1,10 @@
+ import Darwin
+ import Foundation
++#if os(Linux)
++import OSLog
++import Synchronization
++#else
+ import os
++#endif
+ 
+ struct DomainPendingSave: Codable {
+@@ -187,5 +192,9 @@ package struct DomainPersistenceDataSnapshot: Sendable {
+ 
+ private final class DomainBlockingCancellation: Sendable {
++    #if os(Linux)
++    private let state = Mutex(false)
++    #else
+     private let state = OSAllocatedUnfairLock(initialState: false)
++    #endif
+ 
+     func cancel() {
+diff --git a/Sources/RepoPromptExecutable/RepoPromptExecutable.swift b/Sources/RepoPromptExecutable/RepoPromptExecutable.swift
+index fcba0d1a..4bbcb464 100644
+--- a/Sources/RepoPromptExecutable/RepoPromptExecutable.swift
++++ b/Sources/RepoPromptExecutable/RepoPromptExecutable.swift
+@@ -4,6 +4,6 @@ import RepoPromptApp
+ enum RepoPromptExecutable {
+     @MainActor
+-    static func main() {
+-        RepoPromptApplication.main()
++    static func main() async throws {
++        try await RepoPromptApplication.main()
+     }
+ }

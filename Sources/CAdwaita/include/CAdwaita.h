@@ -39,20 +39,27 @@ typedef struct OmniAdwApp OmniAdwApp;
 typedef struct OmniAdwNode OmniAdwNode;
 
 OmniAdwApp *omni_adw_app_new(const char *app_id, const char *title, omni_adw_action_callback callback, omni_adw_text_callback text_callback, omni_adw_key_callback key_callback, omni_adw_focus_callback focus_callback, void *context);
+int32_t omni_adw_clipboard_set_text(const char *text);
+int32_t omni_adw_clipboard_is_local(void);
 int32_t omni_adw_app_run(OmniAdwApp *app, int32_t argc, char **argv);
 void omni_adw_app_free(OmniAdwApp *app);
 void omni_adw_app_set_event_callback(OmniAdwApp *app, omni_adw_event_callback event_callback);
 void omni_adw_app_set_lifecycle_callback(OmniAdwApp *app, omni_adw_lifecycle_callback lifecycle_callback);
 uint32_t omni_adw_app_add_tick_callback(OmniAdwApp *app, int32_t interval_ms, omni_adw_tick_callback callback, void *context);
 void omni_adw_app_remove_tick_callback(uint32_t source_id);
+uint32_t omni_adw_app_schedule_idle(OmniAdwApp *app, omni_adw_tick_callback callback, void *context);
+int32_t omni_adw_app_is_active(OmniAdwApp *app);
 void omni_adw_app_set_default_size(OmniAdwApp *app, int32_t width, int32_t height);
 void omni_adw_app_present_main_window(OmniAdwApp *app);
 void omni_adw_app_set_cursor(OmniAdwApp *app, const char *cursor_name);
 void omni_adw_set_color_scheme(const char *scheme);
 void omni_adw_register_dynamic_css(const char *css_rule);
+void omni_adw_begin_css_batch(void);
+void omni_adw_end_css_batch(void);
 void omni_adw_app_set_header_title(OmniAdwApp *app, const char *title);
 void omni_adw_app_set_header_entry(OmniAdwApp *app, const char *placeholder, const char *text, int32_t action_id);
 void omni_adw_app_set_header_actions(OmniAdwApp *app, const char **labels, const int32_t *action_ids, const int32_t *placements, const int32_t *styles, int32_t count);
+void omni_adw_app_set_header_actions_with_symbols(OmniAdwApp *app, const char **labels, const char **symbols, const int32_t *action_ids, const int32_t *placements, const int32_t *styles, int32_t count);
 void omni_adw_app_set_settings(OmniAdwApp *app, OmniAdwNode *settings);
 void omni_adw_app_present_settings(OmniAdwApp *app);
 void omni_adw_app_present_settings_on_activate(OmniAdwApp *app, int32_t enabled);
@@ -69,6 +76,8 @@ OmniAdwNode *omni_adw_box_new(int32_t vertical, int32_t spacing);
 OmniAdwNode *omni_adw_flow_new(int32_t horizontal_spacing, int32_t vertical_spacing);
 void omni_adw_box_set_homogeneous(OmniAdwNode *node, int32_t homogeneous);
 OmniAdwNode *omni_adw_overlay_new(void);
+OmniAdwNode *omni_adw_crt_new(OmniAdwNode *content, int32_t phosphor, int32_t scanlines, int32_t vignette);
+void omni_adw_list_row_set_symbol(OmniAdwNode *list, int32_t index, const char *symbol);
 OmniAdwNode *omni_adw_list_new(void);
 OmniAdwNode *omni_adw_string_list_new(const char **labels, const int32_t *action_ids, const double *font_sizes, const char **font_weights, const int32_t *font_italics, const char **css_classes, int32_t count);
 OmniAdwNode *omni_adw_plain_list_new(const char **labels, const int32_t *action_ids, const double *font_sizes, const char **font_weights, const int32_t *font_italics, const char **css_classes, int32_t count);
@@ -172,6 +181,7 @@ int32_t omni_adw_web_cookie_store_delete(
     double expires_at,
     int32_t secure,
     int32_t http_only);
+void omni_adw_button_set_content(OmniAdwNode *node, const char *symbol, const char *title, const char *subtitle, const char *trailing);
 OmniAdwNode *omni_adw_button_new(const char *label, int32_t action_id);
 OmniAdwNode *omni_adw_click_container_new(const char *label, int32_t action_id);
 OmniAdwNode *omni_adw_inline_button_new(const char *label, int32_t action_id, const char *css_classes);

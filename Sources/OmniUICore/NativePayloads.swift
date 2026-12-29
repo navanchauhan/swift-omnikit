@@ -70,17 +70,23 @@ private final class _OmniLockedValue<Value>: @unchecked Sendable {
 }
 
 public enum _OmniImageRegistry {
-    private static let images = _OmniLockedDictionary<Data>()
+    // NSCache synchronizes its own access and evicts previews under memory pressure.
+    nonisolated(unsafe) private static let images: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 256
+        return cache
+    }()
 
     public static func store(_ data: Data) -> String {
         let key = "omni-nsimage:\(stableIdentifier(for: data))"
-        images.set(data, for: key)
+        images.setObject(data as NSData, forKey: key as NSString, cost: data.count)
         return key
     }
 
     public static func data(for key: String) -> Data? {
         guard key.hasPrefix("omni-nsimage:") else { return nil }
-        return images.value(for: key)
+        return images.object(forKey: key as NSString) as Data?
     }
 
     private static func stableIdentifier(for data: Data) -> String {
@@ -685,6 +691,17 @@ enum _OmniRepresentableFallback {
                 cursor += 1
                 save()
             }
+        }, replace: { @MainActor next in
+            var scalars: [UnicodeScalar] = []
+            scalars.reserveCapacity(next.unicodeScalars.count)
+            for scalar in next.unicodeScalars {
+                let value = scalar.value
+                guard value >= 32 && value != 127 else { continue }
+                scalars.append(scalar)
+            }
+            textField.stringValue = String(String.UnicodeScalarView(scalars))
+            runtime._setTextCursor(path: controlPath, scalars.count)
+            textField.delegate?.controlTextDidChange(Notification(name: NSTextField.textDidChangeNotification, object: textField))
         }))
         runtime._registerSubmitHandler(controlPath: controlPath, actionScopePath: controlPath) { @MainActor in
             let editor = textField.currentEditor() ?? NSTextView()

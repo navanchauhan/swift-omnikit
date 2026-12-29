@@ -521,9 +521,10 @@ private enum _OmniDesktopProcess {
         process.standardError = Pipe()
         do {
             try process.run()
+            // Drain the pipe before waiting, including for large copied source files.
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
             process.waitUntilExit()
             guard process.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
             return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .newlines)
         } catch {
             return nil
@@ -1729,6 +1730,24 @@ public final class NSPasteboard: NSObject, @unchecked Sendable {
     }
 
     public static let general = NSPasteboard(syncSystemClipboard: true)
+
+    // Keep OmniUICore independent of GTK. The active renderer can publish directly
+    // to its display even if no command-line clipboard utilities are installed.
+    package struct DesktopClipboard: Sendable {
+        package let write: @Sendable (String) -> Bool
+        package let isLocal: @Sendable () -> Bool
+
+        package init(write: @escaping @Sendable (String) -> Bool, isLocal: @escaping @Sendable () -> Bool) {
+            self.write = write
+            self.isLocal = isLocal
+        }
+    }
+
+    private var clipboard: DesktopClipboard?
+    package var desktopClipboard: DesktopClipboard? {
+        get { lock.withLock { clipboard } }
+        set { lock.withLock { clipboard = newValue } }
+    }
     private let syncSystemClipboard: Bool
     private let lock = NSLock()
     private var strings: [PasteboardType: String] = [:]
@@ -1780,7 +1799,7 @@ public final class NSPasteboard: NSObject, @unchecked Sendable {
         propertyLists.removeAll()
         objectURLs.removeAll()
         lock.unlock()
-        if syncSystemClipboard {
+        if syncSystemClipboard && desktopClipboard?.write("") != true {
             _ = _OmniDesktopProcess.write("", to: ["wl-copy"])
                 || _OmniDesktopProcess.write("", to: ["xclip", "-selection", "clipboard"])
                 || _OmniDesktopProcess.write("", to: ["xsel", "--clipboard", "--input"])
@@ -1800,7 +1819,7 @@ public final class NSPasteboard: NSObject, @unchecked Sendable {
             }
         }
         lock.unlock()
-        if syncSystemClipboard && type == .string {
+        if syncSystemClipboard && type == .string && desktopClipboard?.write(string) != true {
             _ = _OmniDesktopProcess.write(string, to: ["wl-copy"])
                 || _OmniDesktopProcess.write(string, to: ["xclip", "-selection", "clipboard"])
                 || _OmniDesktopProcess.write(string, to: ["xsel", "--clipboard", "--input"])
@@ -1880,7 +1899,8 @@ public final class NSPasteboard: NSObject, @unchecked Sendable {
     }
 
     public func string(forType type: PasteboardType) -> String? {
-        if syncSystemClipboard && type == .string {
+        // A blocking external paste request to our own GTK event loop would deadlock.
+        if syncSystemClipboard && type == .string && desktopClipboard?.isLocal() != true {
             if let value = _OmniDesktopProcess.output(["wl-paste", "--no-newline"]) {
                 lock.lock()
                 strings[type] = value
@@ -3872,7 +3892,15 @@ def on_activate(application):
     window.set_default_size(1, 1)
     action = Gtk.FileChooserAction.SAVE if mode == "save" else Gtk.FileChooserAction.SELECT_FOLDER if mode == "folder" else Gtk.FileChooserAction.OPEN
     accept = prompt if prompt else "_Save" if mode == "save" else "_Open"
-    dialog = Gtk.FileChooserNative.new(title, window, action, accept, "_Cancel")
+    if mode == "save":
+        # A portal-backed save chooser can wait indefinitely on desktops
+        # without a functioning portal. Keep the save interaction in GTK.
+        dialog = Gtk.FileChooserDialog(title=title, application=application, action=action)
+        dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button(accept, Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.ACCEPT)
+    else:
+        dialog = Gtk.FileChooserNative.new(title, window, action, accept, "_Cancel")
     if message:
         dialog.set_title(title + " - " + message)
     if directory:

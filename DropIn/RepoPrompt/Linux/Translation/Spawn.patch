@@ -1,0 +1,22 @@
+--- a/Sources/RepoPrompt/Infrastructure/Process/ProcessLauncher.swift
++++ b/Sources/RepoPrompt/Infrastructure/Process/ProcessLauncher.swift
+@@ -184,7 +184,7 @@
+ 
+         if let workingDirectory {
+             let result = workingDirectory.withCString { pointer -> Int32 in
+-                #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
++                #if os(Linux) || os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+                     return posix_spawn_file_actions_addchdir_np(&fileActions, pointer)
+                 #else
+                     return 0
+--- a/Sources/RepoPrompt/Infrastructure/Process/FDWriteSupport.swift
++++ b/Sources/RepoPrompt/Infrastructure/Process/FDWriteSupport.swift
+@@ -19,7 +19,7 @@
+     @discardableResult
+     static func configureNoSigPipe(fd: Int32) -> Bool {
+         guard fd >= 0 else { return false }
+-        #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
++        #if os(Linux) || os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
+             return fcntl(fd, F_SETNOSIGPIPE, 1) != -1
+         #else
+             return true

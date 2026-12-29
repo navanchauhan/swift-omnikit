@@ -49,10 +49,22 @@ extension String: _AppStorageValue {
 
 extension URL: _AppStorageValue {
     public static func _read(from store: UserDefaults, key: String) -> URL? {
-        store.url(forKey: key)
+        #if os(Linux)
+        if let raw = store.string(forKey: key), let url = URL(string: raw), url.scheme != nil {
+            return url
+        }
+        #endif
+        return store.url(forKey: key)
     }
 
     public static func _write(_ value: URL, to store: UserDefaults, key: String) {
+        #if os(Linux)
+        // Corelibs Foundation stores URL paths, losing remote hosts and ports.
+        if !value.isFileURL {
+            store.set(value.absoluteString, forKey: key)
+            return
+        }
+        #endif
         store.set(value, forKey: key)
     }
 }

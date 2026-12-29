@@ -1,0 +1,2096 @@
+diff --git a/Sources/RepoPrompt/Features/AgentMode/History/HistorySessionScanner.swift b/Sources/RepoPrompt/Features/AgentMode/History/HistorySessionScanner.swift
+index 9ee35570..8690f562 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/History/HistorySessionScanner.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/History/HistorySessionScanner.swift
+@@ -1701,5 +1701,5 @@ actor HistorySessionScanner: HistorySessionScanning {
+ 
+     private func fileSignature(for fileURL: URL) -> FileSignature? {
+-        var statResult = Darwin.stat()
++        var statResult = stat()
+         return fileURL.withUnsafeFileSystemRepresentation { path in
+             guard let path, stat(path, &statResult) == 0 else { return nil }
+@@ -1715,5 +1715,5 @@ actor HistorySessionScanner: HistorySessionScanning {
+ 
+     private func directoryExists(at url: URL) -> Bool {
+-        var statResult = Darwin.stat()
++        var statResult = stat()
+         return url.withUnsafeFileSystemRepresentation { path in
+             guard let path, stat(path, &statResult) == 0 else { return false }
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/AgentInputBar.swift b/Sources/RepoPrompt/Features/AgentMode/Views/AgentInputBar.swift
+index 3f9b09c6..16df7783 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/AgentInputBar.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/AgentInputBar.swift
+@@ -84,4 +84,22 @@ struct AgentInputBar: View {
+             let _ = AgentModePerfDiagnostics.increment("ui.body.inputBar")
+         #endif
++        #if os(Linux)
++        VStack(spacing: 4) {
++            statusPills.adwaitaStyle("omni-pills")
++            composer
++                .adwaitaStyle("omni-panel omni-composer")
++                .padding(.horizontal, 14)
++                .padding(.bottom, 10)
++        }
++        #else
++        composer
++            .overlay(alignment: .bottom) {
++                statusPills
++                    .padding(.bottom, Self.footerHeight + ComposerChrome<EmptyView, EmptyView>.baseBarHeight + composerBottomInset - 8)
++            }
++        #endif
++    }
++
++    private var composer: some View {
+         AgentComposerView(
+             props: composerUI.props,
+@@ -99,8 +117,4 @@ struct AgentInputBar: View {
+         )
+         .equatable()
+-        .overlay(alignment: .bottom) {
+-            statusPills
+-                .padding(.bottom, Self.footerHeight + ComposerChrome<EmptyView, EmptyView>.baseBarHeight + composerBottomInset - 8)
+-        }
+     }
+ 
+@@ -149,4 +163,9 @@ struct AgentInputBar: View {
+             setClaudeEffortLevel: { level in agentModeVM.setClaudeEffortLevel(level) },
+             openCLIProvidersSettings: {
++                #if os(Linux)
++                let settings = SettingsWindowCoordinator.shared.linuxSettings
++                settings.selectedTab = .cliProviders
++                settings.presentedWindowID = windowID
++                #else
+                 NotificationCenter.default.post(
+                     name: .showCLIProvidersTab,
+@@ -154,4 +173,5 @@ struct AgentInputBar: View {
+                     userInfo: ["windowID": windowID]
+                 )
++                #endif
+             }
+         )
+@@ -442,4 +462,12 @@ struct AgentComposerView: View, Equatable {
+         #endif
+         VStack(spacing: 0) {
++            #if os(Linux)
++            VStack(alignment: .leading, spacing: 8) {
++                mainContent
++                Divider()
++                controlStrip
++            }
++            .padding(12)
++            #else
+             ComposerChrome(
+                 bottomOcclusion: $chromeOcclusion,
+@@ -456,4 +484,5 @@ struct AgentComposerView: View, Equatable {
+             Spacer()
+                 .frame(height: Self.footerHeight)
++            #endif
+         }
+         .onChange(of: chromeOcclusion) { _, _ in
+@@ -541,5 +570,7 @@ struct AgentComposerView: View, Equatable {
+         }
+         .onDrop(of: [UTType.fileURL, UTType.image], isTargeted: $isImageDropTargeted, perform: handleImageDrop(providers:))
++        #if !os(Linux)
+         .overlay(imageDropOutline)
++        #endif
+     }
+ 
+@@ -591,4 +622,9 @@ struct AgentComposerView: View, Equatable {
+             }
+ 
++            #if os(Linux)
++            TextField(placeholderText, text: localInputTextBinding)
++                .onSubmit { sendMessage() }
++                .focused($isFocused)
++            #else
+             ResizableTextField(
+                 text: localInputTextBinding,
+@@ -627,4 +663,5 @@ struct AgentComposerView: View, Equatable {
+                 alignment: .topLeading
+             )
++            #endif
+         }
+     }
+@@ -634,4 +671,28 @@ struct AgentComposerView: View, Equatable {
+     private var controlStrip: some View {
+         HStack(spacing: 0) {
++            #if os(Linux)
++            HStack(spacing: 8) {
++                if isCurrentTabMCPControlled { mcpControlChip }
++                if props.hasAvailableAgentProviders {
++                    agentProviderModelPicker
++                    reasoningEffortPicker
++                    claudeEffortPicker
++                    codexToolsButton
++                    claudeToolsButton
++                } else {
++                    Button("Connect providers", action: openCLIProvidersSettings)
++                }
++                approvalPopoverChip
++                Spacer()
++                Button(action: pickImages) { Image(systemName: "paperclip") }.help("Attach an image").disabled(!canAttachImages)
++                if let target = props.cancelTarget {
++                    Button("Cancel") { cancelRun(target) }
++                } else {
++                    Button(action: sendMessage) { Image(systemName: "paperplane") }.help("Send message")
++                        .adwaitaStyle("suggested-action circular")
++                        .disabled(!canSubmitToRenderedTarget || (isInputEmpty && !hasPendingAttachments))
++                }
++            }
++            #else
+             // Left side: Combined provider/model + effort + tool/permission controls.
+             // Keep this horizontally scrollable so lower-priority chips do not get clipped
+@@ -694,4 +755,5 @@ struct AgentComposerView: View, Equatable {
+             }
+             .fixedSize(horizontal: true, vertical: false)
++            #endif
+         }
+         .frame(maxWidth: .infinity)
+@@ -2216,4 +2278,5 @@ struct AgentImageInputAdapter {
+         let nsText = text as NSString
+         let searchRange = NSRange(location: 0, length: nsText.length)
++        var matches: [String] = []
+         regex.enumerateMatches(in: text, options: [], range: searchRange) { match, _, _ in
+             guard let match else { return }
+@@ -2226,6 +2289,7 @@ struct AgentImageInputAdapter {
+             }
+             guard range.location != NSNotFound, range.length > 0 else { return }
+-            candidates.append(nsText.substring(with: range))
++            matches.append(nsText.substring(with: range))
+         }
++        candidates.append(contentsOf: matches)
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/AgentMessageBubble.swift b/Sources/RepoPrompt/Features/AgentMode/Views/AgentMessageBubble.swift
+index fd7d36ec..4fcce37d 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/AgentMessageBubble.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/AgentMessageBubble.swift
+@@ -351,12 +351,22 @@ struct AgentMessageBubble: View {
+                         TaggedFilesBadge(attachments: item.taggedFileAttachments)
+                     }
++                    #if os(Linux)
++                    Text(item.text).adwaitaStyle("omni-prose")
++                    #else
+                     CollapsibleUserMessage(
+                         text: item.text,
+                         bareURLLinkificationPolicy: .httpHTTPSOnly
+                     )
++                    #endif
+                 }
++                #if os(Linux)
++                .frame(maxWidth: .infinity, alignment: .leading)
++                .adwaitaStyle("omni-bubble")
++                .padding(.horizontal, 18)
++                #else
+                 .padding(12)
+                 .background(BubbleColors.lightBlue)
+                 .cornerRadius(20)
++                #endif
+ 
+                 MessageFooterStrip(text: item.text, timestamp: item.timestamp, isTrailing: true, handoffConfig: handoffConfig, hasHandoffButton: handoffConfig != nil)
+@@ -462,4 +472,12 @@ struct AgentMessageBubble: View {
+     @ViewBuilder
+     private var assistantContent: some View {
++        #if os(Linux)
++        // Use a selectable native label during streaming, without mounting a
++        // new browser process for each assistant message.
++        Text(item.text)
++            .adwaitaStyle("omni-prose")
++            .padding(.horizontal, 20)
++            .padding(.vertical, 8)
++        #else
+         if shouldShowCollapsedAssistantView {
+             CollapsibleAssistantTranscriptContent(
+@@ -477,4 +495,5 @@ struct AgentMessageBubble: View {
+             )
+         }
++        #endif
+     }
+ 
+@@ -928,4 +947,10 @@ struct AgentMessageBubble: View {
+ 
+     private var thinkingBubble: some View {
++        #if os(Linux)
++        Text(item.text)
++            .adwaitaStyle("omni-prose omni-muted")
++            .padding(.horizontal, 20)
++            .padding(.vertical, 6)
++        #else
+         HStack(spacing: 0) {
+             // Thin left accent bar
+@@ -957,4 +982,5 @@ struct AgentMessageBubble: View {
+         )
+         .padding(.trailing, 60)
++        #endif
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeDetailWithSidebarView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeDetailWithSidebarView.swift
+index 8eac4727..b0ce86f3 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeDetailWithSidebarView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeDetailWithSidebarView.swift
+@@ -167,4 +167,6 @@ struct AgentModeDetailWithSidebarView: View {
+                 )
+                 .frame(maxWidth: .infinity, maxHeight: .infinity)
++                #if !os(Linux)
++                // The GTK overlay would intercept input even when the debug panel is empty.
+                 .overlay(alignment: .topTrailing) {
+                     if let stressHarness, stressHarness.configuration.showOverlay {
+@@ -174,4 +176,5 @@ struct AgentModeDetailWithSidebarView: View {
+                     }
+                 }
++                #endif
+             }
+             .onAppear {
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeView.swift
+index d16a0203..28a39bb9 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/AgentModeView.swift
+@@ -1874,4 +1874,16 @@ struct AgentModeChatDetailView: View {
+     var body: some View {
+         VStack(spacing: 0) {
++            #if os(Linux)
++            // GTK lays out the transcript and input as separate native widgets.
++            chatTranscript.frame(maxHeight: .infinity)
++                // A provider can stream updates without a keyboard or pointer event.
++                .onReceive(transcriptUI.$snapshot) { _ in }
++                .onReceive(runInteractionUI.$snapshot) { _ in }
++                .onReceive(statusPillsUI.$revision) { _ in }
++            Divider()
++            inputBar
++                .padding(.top, 8)
++                .frame(height: 166)
++            #else
+             // Main content area with floating input bar
+             ZStack(alignment: .bottom) {
+@@ -1884,32 +1896,37 @@ struct AgentModeChatDetailView: View {
+ 
+                 // Floating input bar
+-                AgentInputBar(
+-                    agentModeVM: agentModeVM,
+-                    composerUI: agentModeVM.ui.composer,
+-                    statusPillsUI: agentModeVM.ui.statusPills,
+-                    openContextDrawerFiles: openContextDrawerFiles,
+-                    oracleViewModel: oracleViewModel,
+-                    promptManager: promptManager,
+-                    workspaceSearchService: workspaceSearchService,
+-                    selectionCoordinator: selectionCoordinator,
+-                    runtimeVM: runtimeVM,
+-                    windowID: windowID,
+-                    currentTabID: currentTabID,
+-                    resetTextFieldTrigger: $resetTextFieldTrigger,
+-                    composerBottomInset: Binding(
+-                        get: { composerBottomInset },
+-                        set: { composerBottomInset = $0 }
+-                    ),
+-                    transcriptBottomClearance: Binding(
+-                        get: { transcriptBottomClearance },
+-                        set: { transcriptBottomClearance = $0 }
+-                    ),
+-                    isFocused: _isInputFocused
+-                )
++                inputBar
+             }
+             .frame(maxHeight: .infinity)
++            #endif
+         }
+     }
+ 
++    private var inputBar: some View {
++        AgentInputBar(
++            agentModeVM: agentModeVM,
++            composerUI: agentModeVM.ui.composer,
++            statusPillsUI: agentModeVM.ui.statusPills,
++            openContextDrawerFiles: openContextDrawerFiles,
++            oracleViewModel: oracleViewModel,
++            promptManager: promptManager,
++            workspaceSearchService: workspaceSearchService,
++            selectionCoordinator: selectionCoordinator,
++            runtimeVM: runtimeVM,
++            windowID: windowID,
++            currentTabID: currentTabID,
++            resetTextFieldTrigger: $resetTextFieldTrigger,
++            composerBottomInset: Binding(
++                get: { composerBottomInset },
++                set: { composerBottomInset = $0 }
++            ),
++            transcriptBottomClearance: Binding(
++                get: { transcriptBottomClearance },
++                set: { transcriptBottomClearance = $0 }
++            ),
++            isFocused: _isInputFocused
++        )
++    }
++
+     // MARK: - Chat Transcript
+ 
+@@ -1917,85 +1934,11 @@ struct AgentModeChatDetailView: View {
+         GeometryReader { geometry in
+             ScrollViewReader { proxy in
+-                ZStack(alignment: .bottomTrailing) {
+-                    versionedScrollableContent(proxy: proxy, viewportHeight: geometry.size.height)
+-
+-                    VStack(spacing: 10) {
+-                        #if DEBUG
+-                            if shouldShowStressForceDetachButton {
+-                                Button(action: {
+-                                    handleStressForceDetach(proxy: proxy)
+-                                }) {
+-                                    Image(systemName: "arrow.up.left.circle.fill")
+-                                        .resizable()
+-                                        .frame(width: 30, height: 30)
+-                                        .foregroundColor(.accentColor)
+-                                        .transition(.scale)
+-                                }
+-                                .buttonStyle(SmallRoundButtonStyle())
+-                                .hoverTooltip("Force detach for stress validation")
+-                                .accessibilityIdentifier("agentStress.forceDetach")
+-                            }
+-                        #endif
+-
+-                        // Commented out: "fix scrollview" button (disabled in agent mode chat)
+-                        // Button(action: {
+-                        // 	handleScrollViewResetButtonTap(proxy: proxy)
+-                        // }) {
+-                        // 	Image(systemName: "hammer.circle.fill")
+-                        // 		.resizable()
+-                        // 		.frame(width: 24, height: 24)
+-                        // 		.foregroundColor(.accentColor)
+-                        // }
+-                        // .buttonStyle(SmallRoundButtonStyle(size: 24, iconSize: 12))
+-                        // .hoverTooltip("Reset scroll view to fix stuck scrolling", .top)
+-                        // .accessibilityIdentifier("agentTranscript.resetScrollView")
+-
+-                        if shouldShowScrollToBottomButton {
+-                            Button(action: {
+-                                handleBottomButtonTap(proxy: proxy)
+-                            }) {
+-                                Image(systemName: "arrow.down.circle.fill")
+-                                    .resizable()
+-                                    .frame(width: 24, height: 24)
+-                                    .foregroundColor(.accentColor)
+-                                    .transition(.scale)
+-                            }
+-                            .buttonStyle(SmallRoundButtonStyle(size: 24, iconSize: 12))
+-                            .hoverTooltip("Scroll to bottom")
+-                            .accessibilityIdentifier("agentTranscript.scrollToBottom")
+-                        }
+-                    }
+-                    .padding(.trailing, 28)
+-                    .padding(.bottom, 32 + composerBottomInset)
+-                }
++                chatTranscriptStack(proxy: proxy, viewportHeight: geometry.size.height)
+                 .animation(.easeInOut, value: shouldShowScrollToBottomButton)
+                 .onAppear {
+-                    if let currentTabID {
+-                        agentModeVM.setCompressedHistoryVisibility(tabID: currentTabID, isRevealed: showCompressedHistory)
+-                        agentModeVM.setTranscriptWindowExpanded(tabID: currentTabID, isExpanded: isTranscriptWindowExpanded)
+-                    }
+-                    debugLog("onAppear", details: "visibleBlocks=\(visibleTranscriptBlocks.count) rows=\(renderedTranscriptRows.count)")
+-                    syncTranscriptBlockExpansion(for: visibleTranscriptBlocks)
+-                    publishGroupingSnapshot()
+-                    publishStressTelemetrySnapshot()
+-                    lastSeenUserMessageID = latestTranscriptUserMessageID
+-                    applyStoredTranscriptViewportState(for: currentTabID)
+-                    armRehydrateRestore(for: currentTabID)
+-                    _ = advanceRehydrateRestoreIfNeeded(proxy: proxy)
+-                    #if DEBUG
+-                        assertScrollStateInvariants()
+-                    #endif
++                    handleChatTranscriptAppear(proxy: proxy)
+                 }
+                 .onDisappear {
+-                    clearPinnedTranscriptChangeSuppression()
+-                    clearPinnedIdleTransitionManualDetach()
+-                    clearManualDetachOverride()
+-                    cancelScrollResponsivenessObservations()
+-                    cancelAllScheduledScrollWork()
+-                    currentUserScrollPhase = .idle
+-                    activeUserScrollSession = nil
+-                    #if DEBUG
+-                        assertScrollStateInvariants()
+-                    #endif
++                    handleChatTranscriptDisappear()
+                 }
+                 .onChange(of: transcriptPresentation) { oldSnapshot, newSnapshot in
+@@ -2030,56 +1973,5 @@ struct AgentModeChatDetailView: View {
+                 }
+                 .onChange(of: runInteractionSnapshot.runState.isActive) { wasActive, isActive in
+-                    if wasActive, !isActive {
+-                        clearPendingTranscriptChangePinnedMaintenance()
+-                        interruptSmoothPinnedSend(reason: "runStateBecameIdle")
+-                        let now = Date()
+-                        armPinnedIdleTransitionManualDetach(now: now)
+-                        if resolveIdleBoundaryDetachIfNeeded(currentMetrics: scrollMetrics, now: now) {
+-                            return
+-                        }
+-                        if activeUserScrollSession == nil {
+-                            clearPinnedIdleTransitionManualDetach()
+-                        }
+-                        if isPinnedToLiveBottom,
+-                           !userDetachedAutoFollow,
+-                           !isInteractionBlockerVisible,
+-                           !isUserInteractingWithScroll,
+-                           !isRehydrateRestoreActive,
+-                           scrollMetrics.distanceToBottom > Self.scrollToBottomSuccessDistanceThreshold
+-                        {
+-                            requestPinnedLiveBottom(
+-                                proxy: proxy,
+-                                source: .bottomClearanceChange
+-                            )
+-                        }
+-                        return
+-                    }
+-                    clearPinnedIdleTransitionManualDetach()
+-                    guard !wasActive, isActive else { return }
+-                    let expandedDynamicBlockCount = expandedDynamicToolSummaryBlockCount(assumeUnlocked: true)
+-                    guard expandedDynamicBlockCount > 0 else { return }
+-                    #if DEBUG
+-                        if isStressHarnessEnabled {
+-                            noteStressHarness("Run-active summary collapse: expandedDynamicBlocks=\(expandedDynamicBlockCount) smoothPhase=\(String(describing: smoothPinnedSendState?.phase)) inFlight=\(programmaticScrollGate.isInFlight)")
+-                        }
+-                    #endif
+-                    if smoothPinnedSendState?.phase == .preservingBottomBeforeAnimation {
+-                        markSmoothPinnedSendLayoutMutation("runStateBecameActive")
+-                    }
+-                    guard isPinnedToLiveBottom,
+-                          !userDetachedAutoFollow,
+-                          !isInteractionBlockerVisible,
+-                          !isUserInteractingWithScroll,
+-                          !isRehydrateRestoreActive
+-                    else {
+-                        return
+-                    }
+-                    if smoothPinnedSendState?.phase == .animatingToBottom {
+-                        interruptSmoothPinnedSend(reason: "runStateBecameActive")
+-                    }
+-                    requestPinnedLiveBottom(
+-                        proxy: proxy,
+-                        source: .transcriptChangeWhilePinned
+-                    )
++                    handleRunActiveChange(wasActive: wasActive, isActive: isActive, proxy: proxy)
+                 }
+                 .onChange(of: transcriptBottomClearance) { _, _ in
+@@ -2105,69 +1997,8 @@ struct AgentModeChatDetailView: View {
+                 #endif
+                     .onChange(of: currentTabID) { oldTabID, newTabID in
+-                        debugLog("onChange currentTabID", details: "old=\(debugShortID(oldTabID)) new=\(debugShortID(newTabID))")
+-                        #if DEBUG
+-                        #endif
+-                        invalidatePinnedMaintenance(.tabChanged)
+-                        cancelAllScheduledScrollWork()
+-                        cancelScrollResponsivenessObservations()
+-                        clearPinnedTranscriptChangeSuppression()
+-                        clearPinnedIdleTransitionManualDetach()
+-                        clearManualDetachOverride()
+-                        resetPinnedBottomRequestState()
+-                        showCompressedHistory = false
+-                        isTranscriptWindowExpanded = false
+-                        if let oldTabID {
+-                            agentModeVM.setCompressedHistoryVisibility(tabID: oldTabID, isRevealed: false)
+-                            agentModeVM.setTranscriptWindowExpanded(tabID: oldTabID, isExpanded: false)
+-                        }
+-                        if let newTabID {
+-                            agentModeVM.setCompressedHistoryVisibility(tabID: newTabID, isRevealed: false)
+-                            agentModeVM.setTranscriptWindowExpanded(tabID: newTabID, isExpanded: false)
+-                        }
+-                        pendingCompressionRestoreStrategy = nil
+-                        transcriptBlockExpansion.removeAll()
+-                        transcriptBlockDefaultExpansion.removeAll()
+-                        hasUserInteractedWithScroll = false
+-                        isUserInteractingWithScroll = false
+-                        repinGraceState = nil
+-                        lastTranscriptChangePinnedMaintenanceRevision = nil
+-                        _ = applyScrollMetrics(AgentTranscriptScrollMetrics())
+-                        legacyIsNearBottom = false
+-                        lastSeenUserMessageID = nil
+-                        interruptSmoothPinnedSend(reason: "tabChange")
+-                        transcriptScrollResetRevision &+= 1
+-                        scrollEngine.rehydrate.coldRestoreStartedAt = nil
+-                        clearLiveTranscriptViewportCaptureState(shouldResetDetachedRebaseTracking: true)
+-                        applyStoredTranscriptViewportState(for: newTabID)
+-                        armRehydrateRestore(for: newTabID)
+-                        _ = advanceRehydrateRestoreIfNeeded(proxy: proxy)
+-                        #if DEBUG
+-                            assertScrollStateInvariants()
+-                        #endif
++                        handleCurrentTabIDChange(oldTabID: oldTabID, newTabID: newTabID, proxy: proxy)
+                     }
+                     .onChange(of: restoreSignal) { oldSignal, newSignal in
+-                        debugLog(
+-                            "onChange restoreSignal",
+-                            details: "oldTab=\(debugShortID(oldSignal.tabID)) newTab=\(debugShortID(newSignal.tabID)) oldHydrated=\(oldSignal.bindingsHydrated) newHydrated=\(newSignal.bindingsHydrated) oldRev=\(oldSignal.presentationRevision) newRev=\(newSignal.presentationRevision)"
+-                        )
+-                        if oldSignal.tabID == newSignal.tabID,
+-                           oldSignal.presentationRevision != newSignal.presentationRevision,
+-                           smoothPinnedSendState?.phase == .preservingBottomBeforeAnimation,
+-                           activeStressStreamingAssistantItem != nil
+-                        {
+-                            markSmoothPinnedSendLayoutMutation("presentationRevisionChangedWhileStreaming")
+-                        }
+-                        if let remountKey = AgentTranscriptActivationRepaintRemountPolicy.remountKey(
+-                            oldSignal: oldSignal,
+-                            newSignal: newSignal,
+-                            currentTabID: currentTabID,
+-                            rehydratePhase: rehydrateRestorePhase,
+-                            lastRemountKey: activationRepaintRemountKey,
+-                            remountCount: activationRepaintRemountCount,
+-                            layoutPassToken: rehydrateLayoutPassToken
+-                        ) {
+-                            remountTranscriptForActivationRepaint(key: remountKey)
+-                        }
+-                        _ = advanceRehydrateRestoreIfNeeded(proxy: proxy)
++                        handleRestoreSignalChange(oldSignal: oldSignal, newSignal: newSignal, proxy: proxy)
+                     }
+                     .onChange(of: rehydrateRestorePhase) { oldPhase, newPhase in
+@@ -2186,4 +2017,224 @@ struct AgentModeChatDetailView: View {
+     }
+ 
++    @ViewBuilder
++    private func chatTranscriptStack(proxy: ScrollViewProxy, viewportHeight: CGFloat) -> some View {
++        #if os(Linux)
++        if !hasTranscriptContent && !runInteractionSnapshot.isAgentBusy && !isInteractionBlockerVisible
++            && runInteractionSnapshot.pendingUserInputRequest == nil && runInteractionSnapshot.pendingAskUser == nil
++            && runInteractionSnapshot.pendingWorktreeMergeReview == nil && runInteractionSnapshot.activeWorktreeMergeConflict == nil {
++            // The welcome screen starts at the top. Transcript follow-mode scrolls
++            // to the newest message and would hide the first workflow choices.
++            ScrollView {
++                linuxWorkflowChoices
++            }
++            .frame(maxWidth: .infinity, maxHeight: .infinity)
++        } else {
++            // An empty overlay can capture clicks intended for transcript controls.
++            VStack(spacing: 0) {
++                versionedScrollableContent(proxy: proxy, viewportHeight: viewportHeight)
++                if shouldShowScrollToBottomButton {
++                    Button("Scroll to latest") { handleBottomButtonTap(proxy: proxy) }
++                        .accessibilityIdentifier("agentTranscript.scrollToBottom")
++                }
++            }
++        }
++        #else
++        ZStack(alignment: .bottomTrailing) {
++            versionedScrollableContent(proxy: proxy, viewportHeight: viewportHeight)
++            chatTranscriptFloatingControls(proxy: proxy)
++        }
++        #endif
++    }
++
++    private func chatTranscriptFloatingControls(proxy: ScrollViewProxy) -> some View {
++        VStack(spacing: 10) {
++            #if DEBUG
++                if shouldShowStressForceDetachButton {
++                    Button(action: {
++                        handleStressForceDetach(proxy: proxy)
++                    }) {
++                        Image(systemName: "arrow.up.left.circle.fill")
++                            .resizable()
++                            .frame(width: 30, height: 30)
++                            .foregroundColor(.accentColor)
++                            .transition(.scale)
++                    }
++                    .buttonStyle(SmallRoundButtonStyle())
++                    .hoverTooltip("Force detach for stress validation")
++                    .accessibilityIdentifier("agentStress.forceDetach")
++                }
++            #endif
++
++            if shouldShowScrollToBottomButton {
++                Button(action: {
++                    handleBottomButtonTap(proxy: proxy)
++                }) {
++                    Image(systemName: "arrow.down.circle.fill")
++                        .resizable()
++                        .frame(width: 24, height: 24)
++                        .foregroundColor(.accentColor)
++                        .transition(.scale)
++                }
++                .buttonStyle(SmallRoundButtonStyle(size: 24, iconSize: 12))
++                .hoverTooltip("Scroll to bottom")
++                .accessibilityIdentifier("agentTranscript.scrollToBottom")
++            }
++        }
++        .padding(.trailing, 28)
++        .padding(.bottom, 32 + composerBottomInset)
++    }
++
++    private func handleChatTranscriptAppear(proxy: ScrollViewProxy) {
++        if let currentTabID {
++            agentModeVM.setCompressedHistoryVisibility(tabID: currentTabID, isRevealed: showCompressedHistory)
++            agentModeVM.setTranscriptWindowExpanded(tabID: currentTabID, isExpanded: isTranscriptWindowExpanded)
++        }
++        debugLog("onAppear", details: "visibleBlocks=\(visibleTranscriptBlocks.count) rows=\(renderedTranscriptRows.count)")
++        syncTranscriptBlockExpansion(for: visibleTranscriptBlocks)
++        publishGroupingSnapshot()
++        publishStressTelemetrySnapshot()
++        lastSeenUserMessageID = latestTranscriptUserMessageID
++        applyStoredTranscriptViewportState(for: currentTabID)
++        armRehydrateRestore(for: currentTabID)
++        _ = advanceRehydrateRestoreIfNeeded(proxy: proxy)
++        #if DEBUG
++            assertScrollStateInvariants()
++        #endif
++    }
++
++    private func handleChatTranscriptDisappear() {
++        clearPinnedTranscriptChangeSuppression()
++        clearPinnedIdleTransitionManualDetach()
++        clearManualDetachOverride()
++        cancelScrollResponsivenessObservations()
++        cancelAllScheduledScrollWork()
++        currentUserScrollPhase = .idle
++        activeUserScrollSession = nil
++        #if DEBUG
++            assertScrollStateInvariants()
++        #endif
++    }
++
++    private func handleRunActiveChange(wasActive: Bool, isActive: Bool, proxy: ScrollViewProxy) {
++        if wasActive, !isActive {
++            clearPendingTranscriptChangePinnedMaintenance()
++            interruptSmoothPinnedSend(reason: "runStateBecameIdle")
++            let now = Date()
++            armPinnedIdleTransitionManualDetach(now: now)
++            if resolveIdleBoundaryDetachIfNeeded(currentMetrics: scrollMetrics, now: now) {
++                return
++            }
++            if activeUserScrollSession == nil {
++                clearPinnedIdleTransitionManualDetach()
++            }
++            if isPinnedToLiveBottom,
++               !userDetachedAutoFollow,
++               !isInteractionBlockerVisible,
++               !isUserInteractingWithScroll,
++               !isRehydrateRestoreActive,
++               scrollMetrics.distanceToBottom > Self.scrollToBottomSuccessDistanceThreshold
++            {
++                requestPinnedLiveBottom(proxy: proxy, source: .bottomClearanceChange)
++            }
++            return
++        }
++
++        clearPinnedIdleTransitionManualDetach()
++        guard !wasActive, isActive else { return }
++        let expandedDynamicBlockCount = expandedDynamicToolSummaryBlockCount(assumeUnlocked: true)
++        guard expandedDynamicBlockCount > 0 else { return }
++        #if DEBUG
++            if isStressHarnessEnabled {
++                noteStressHarness("Run-active summary collapse: expandedDynamicBlocks=\(expandedDynamicBlockCount) smoothPhase=\(String(describing: smoothPinnedSendState?.phase)) inFlight=\(programmaticScrollGate.isInFlight)")
++            }
++        #endif
++        if smoothPinnedSendState?.phase == .preservingBottomBeforeAnimation {
++            markSmoothPinnedSendLayoutMutation("runStateBecameActive")
++        }
++        guard isPinnedToLiveBottom,
++              !userDetachedAutoFollow,
++              !isInteractionBlockerVisible,
++              !isUserInteractingWithScroll,
++              !isRehydrateRestoreActive
++        else {
++            return
++        }
++        if smoothPinnedSendState?.phase == .animatingToBottom {
++            interruptSmoothPinnedSend(reason: "runStateBecameActive")
++        }
++        requestPinnedLiveBottom(proxy: proxy, source: .transcriptChangeWhilePinned)
++    }
++
++    private func handleCurrentTabIDChange(oldTabID: UUID?, newTabID: UUID?, proxy: ScrollViewProxy) {
++        debugLog("onChange currentTabID", details: "old=\(debugShortID(oldTabID)) new=\(debugShortID(newTabID))")
++        invalidatePinnedMaintenance(.tabChanged)
++        cancelAllScheduledScrollWork()
++        cancelScrollResponsivenessObservations()
++        clearPinnedTranscriptChangeSuppression()
++        clearPinnedIdleTransitionManualDetach()
++        clearManualDetachOverride()
++        resetPinnedBottomRequestState()
++        showCompressedHistory = false
++        isTranscriptWindowExpanded = false
++        if let oldTabID {
++            agentModeVM.setCompressedHistoryVisibility(tabID: oldTabID, isRevealed: false)
++            agentModeVM.setTranscriptWindowExpanded(tabID: oldTabID, isExpanded: false)
++        }
++        if let newTabID {
++            agentModeVM.setCompressedHistoryVisibility(tabID: newTabID, isRevealed: false)
++            agentModeVM.setTranscriptWindowExpanded(tabID: newTabID, isExpanded: false)
++        }
++        pendingCompressionRestoreStrategy = nil
++        transcriptBlockExpansion.removeAll()
++        transcriptBlockDefaultExpansion.removeAll()
++        hasUserInteractedWithScroll = false
++        isUserInteractingWithScroll = false
++        repinGraceState = nil
++        lastTranscriptChangePinnedMaintenanceRevision = nil
++        _ = applyScrollMetrics(AgentTranscriptScrollMetrics())
++        legacyIsNearBottom = false
++        lastSeenUserMessageID = nil
++        interruptSmoothPinnedSend(reason: "tabChange")
++        transcriptScrollResetRevision &+= 1
++        scrollEngine.rehydrate.coldRestoreStartedAt = nil
++        clearLiveTranscriptViewportCaptureState(shouldResetDetachedRebaseTracking: true)
++        applyStoredTranscriptViewportState(for: newTabID)
++        armRehydrateRestore(for: newTabID)
++        _ = advanceRehydrateRestoreIfNeeded(proxy: proxy)
++        #if DEBUG
++            assertScrollStateInvariants()
++        #endif
++    }
++
++    private func handleRestoreSignalChange(
++        oldSignal: AgentTranscriptRestoreSignal,
++        newSignal: AgentTranscriptRestoreSignal,
++        proxy: ScrollViewProxy
++    ) {
++        debugLog(
++            "onChange restoreSignal",
++            details: "oldTab=\(debugShortID(oldSignal.tabID)) newTab=\(debugShortID(newSignal.tabID)) oldHydrated=\(oldSignal.bindingsHydrated) newHydrated=\(newSignal.bindingsHydrated) oldRev=\(oldSignal.presentationRevision) newRev=\(newSignal.presentationRevision)"
++        )
++        if oldSignal.tabID == newSignal.tabID,
++           oldSignal.presentationRevision != newSignal.presentationRevision,
++           smoothPinnedSendState?.phase == .preservingBottomBeforeAnimation,
++           activeStressStreamingAssistantItem != nil
++        {
++            markSmoothPinnedSendLayoutMutation("presentationRevisionChangedWhileStreaming")
++        }
++        if let remountKey = AgentTranscriptActivationRepaintRemountPolicy.remountKey(
++            oldSignal: oldSignal,
++            newSignal: newSignal,
++            currentTabID: currentTabID,
++            rehydratePhase: rehydrateRestorePhase,
++            lastRemountKey: activationRepaintRemountKey,
++            remountCount: activationRepaintRemountCount,
++            layoutPassToken: rehydrateLayoutPassToken
++        ) {
++            remountTranscriptForActivationRepaint(key: remountKey)
++        }
++        _ = advanceRehydrateRestoreIfNeeded(proxy: proxy)
++    }
++
+     private func handleTranscriptPresentationChange(
+         from oldSnapshot: AgentTranscriptPresentationSnapshot,
+@@ -5860,17 +5911,31 @@ struct AgentModeChatDetailView: View {
+             let archivedBlocks = transcriptSnapshot.archivedBlocks
+             let groupingSampleIndex = max(1, stressTelemetryState.sampleIndex)
+-            stressHarness.recordGroupingSnapshot(
+-                .init(
+-                    sampleIndex: groupingSampleIndex,
+-                    visibleBlockKindCounts: Dictionary(visibleTranscriptBlocks.map { ($0.kind.rawValue, 1) }, uniquingKeysWith: +),
+-                    workingBlockKindCounts: Dictionary(transcriptPresentation.workingBlocks.map { ($0.kind.rawValue, 1) }, uniquingKeysWith: +),
+-                    archivedBlockKindCounts: Dictionary(archivedBlocks.map { ($0.kind.rawValue, 1) }, uniquingKeysWith: +),
+-                    visibleStandaloneToolNameCounts: visibleStandaloneToolNameCounts,
+-                    latestVisibleStandaloneToolNames: latestVisibleStandaloneToolNames,
+-                    latestClusterTitle: latestCluster.map { clusterSummaryTitle(for: $0) },
+-                    latestGroupedHistoryTitle: latestGroupedHistory.map { groupedSummaryTitle(summary: $0.groupedHistory?.summary) },
+-                    latestToolGroupLabels: toolGroups.map(\.label)
+-                )
++            let visibleBlockKindCounts: [String: Int] = Dictionary(
++                visibleTranscriptBlocks.map { ($0.kind.rawValue, 1) },
++                uniquingKeysWith: +
+             )
++            let workingBlockKindCounts: [String: Int] = Dictionary(
++                transcriptPresentation.workingBlocks.map { ($0.kind.rawValue, 1) },
++                uniquingKeysWith: +
++            )
++            let archivedBlockKindCounts: [String: Int] = Dictionary(
++                archivedBlocks.map { ($0.kind.rawValue, 1) },
++                uniquingKeysWith: +
++            )
++            let latestClusterTitle = latestCluster.map { clusterSummaryTitle(for: $0) }
++            let latestGroupedHistoryTitle = latestGroupedHistory.map { groupedSummaryTitle(summary: $0.groupedHistory?.summary) }
++            let latestToolGroupLabels = toolGroups.map(\.label)
++            let snapshot = AgentChatStressGroupingSnapshot(
++                sampleIndex: groupingSampleIndex,
++                visibleBlockKindCounts: visibleBlockKindCounts,
++                workingBlockKindCounts: workingBlockKindCounts,
++                archivedBlockKindCounts: archivedBlockKindCounts,
++                visibleStandaloneToolNameCounts: visibleStandaloneToolNameCounts,
++                latestVisibleStandaloneToolNames: latestVisibleStandaloneToolNames,
++                latestClusterTitle: latestClusterTitle,
++                latestGroupedHistoryTitle: latestGroupedHistoryTitle,
++                latestToolGroupLabels: latestToolGroupLabels
++            )
++            stressHarness.recordGroupingSnapshot(snapshot)
+         #endif
+     }
+@@ -5933,4 +5998,90 @@ struct AgentModeChatDetailView: View {
+     }
+ 
++    #if os(Linux)
++    @State private var workflowPage = 0
++    @State private var tipIndex = 0
++
++    private func workflowTile(_ item: AgentEmptyStateWorkflowItem) -> some View {
++        let chosen = selectedWorkflow?.id == item.id
++        let color = item.definition.builtInWorkflow == .orchestrate ? " success" :
++            (item.definition.builtInWorkflow == .review ? " purple" : "")
++        return Button {
++            agentModeVM.selectWorkflow(chosen ? nil : item.definition)
++            isInputFocused = true
++        } label: {
++            VStack(alignment: .leading, spacing: 6) {
++                HStack {
++                    Image(systemName: item.definition.iconName)
++                    Text(item.definition.displayName)
++                    if chosen { Image(systemName: "checkmark") }
++                }
++                Text(item.description)
++            }
++        }
++        .adwaitaStyle("omni-tile omni-option" + color + (chosen ? " omni-selected" : ""))
++        .frame(maxWidth: .infinity)
++    }
++
++    private var linuxWorkflowChoices: some View {
++        let items = allEmptyStateWorkflows
++        let pages = max(1, (items.count + 3) / 4)
++        let page = min(workflowPage, pages - 1)
++        let visible = Array(items.dropFirst(page * 4).prefix(4))
++        return VStack(alignment: .leading, spacing: 14) {
++            HStack(spacing: 10) {
++                Spacer()
++                Image(systemName: "bubble.left.and.text.bubble.right")
++                Text("What are we building?").adwaitaStyle("omni-heading")
++                Spacer()
++            }
++            .padding(.vertical, 12)
++            HStack(spacing: 8) {
++                Text("Workflows").font(.headline)
++                Button("Edit") {
++                    NotificationCenter.default.post(
++                        name: .showAgentWorkflowPopover, object: nil, userInfo: ["windowID": windowID]
++                    )
++                }.adwaitaStyle("flat")
++                Spacer()
++                if pages > 1 {
++                    Button { workflowPage = (page + pages - 1) % pages } label: { Image(systemName: "chevron.left") }
++                        .adwaitaStyle("flat circular").help("Previous workflows")
++                    Text(String(page + 1) + " / " + String(pages)).adwaitaStyle("omni-muted")
++                    Button { workflowPage = (page + 1) % pages } label: { Image(systemName: "chevron.right") }
++                        .adwaitaStyle("flat circular").help("Next workflows")
++                }
++            }
++            ForEach(Array(stride(from: 0, to: visible.count, by: 2)), id: \.self) { index in
++                HStack(spacing: 12) {
++                    workflowTile(visible[index])
++                    if index + 1 < visible.count { workflowTile(visible[index + 1]) }
++                    else { Spacer() }
++                }
++            }
++            if let selectedWorkflow {
++                Text(selectedWorkflow.builtInWorkflow?.composerGuidanceText ?? emptyStateDescription(for: selectedWorkflow))
++                    .adwaitaStyle("omni-muted")
++            }
++            if !emptyStateTips.isEmpty {
++                let tip = emptyStateTips[tipIndex % emptyStateTips.count]
++                HStack(spacing: 12) {
++                    Image(systemName: tip.icon)
++                    VStack(alignment: .leading, spacing: 4) {
++                        Text(tip.title).adwaitaStyle("heading")
++                        Text(tip.description).adwaitaStyle("omni-muted")
++                    }.frame(maxWidth: .infinity, alignment: .leading)
++                    Button { tipIndex = (tipIndex + 1) % emptyStateTips.count } label: {
++                        Image(systemName: "chevron.right")
++                    }.adwaitaStyle("flat circular").help("Next tip")
++                }
++                .adwaitaStyle("omni-tip")
++                .padding(.top, 12)
++            }
++        }
++        .padding(24)
++        .frame(maxWidth: .infinity, alignment: .leading)
++    }
++    #endif
++
+     private var emptyStateView: some View {
+         VStack(spacing: 20) {
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/AgentOnboardingWizardView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/AgentOnboardingWizardView.swift
+index 2cbe8b03..aed3d9bf 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/AgentOnboardingWizardView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/AgentOnboardingWizardView.swift
+@@ -46,5 +46,8 @@ struct AgentOnboardingWizardView: View {
+                 .padding(.vertical, 24)
+ 
++            #if !os(Linux)
++            // GTK already expands the step scroll view to the available height.
+             Spacer(minLength: 0)
++            #endif
+ 
+             Divider()
+@@ -98,5 +101,5 @@ struct AgentOnboardingWizardView: View {
+ 
+                 VStack(alignment: .leading, spacing: 4) {
+-                    Text(step.title)
++                    Group { Text(step.title) }
+                         .font(.largeTitle.bold())
+                         .id("title-\(step.rawValue)")
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextIndicator.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextIndicator.swift
+index 3571e275..de766b34 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextIndicator.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextIndicator.swift
+@@ -67,5 +67,5 @@ struct AgentContextIndicator: View {
+     }
+ 
+-    static func formatTokens(_ count: Int) -> String {
++    nonisolated static func formatTokens(_ count: Int) -> String {
+         if count >= 1_000_000 {
+             return String(format: "%.1fM", Double(count) / 1_000_000)
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextPill.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextPill.swift
+index c996fae0..ccba94fd 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextPill.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentContextPill.swift
+@@ -119,4 +119,9 @@ struct AgentContextPill: View {
+                     .fixedSize(horizontal: true, vertical: false)
+ 
++                #if os(Linux)
++                if let tokens = estimatedUsedTokens, tokens > 0 {
++                    Text(AgentContextIndicator.formatTokens(tokens) + " tokens")
++                }
++                #else
+                 AgentContextIndicator(
+                     contextWindowTokens: contextWindowTokens,
+@@ -124,4 +129,5 @@ struct AgentContextPill: View {
+                     style: .compact
+                 )
++                #endif
+             }
+             .padding(.horizontal, AgentPillMetrics.horizontalPadding())
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionRows.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionRows.swift
+index 9f3fc1da..cf18fe32 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionRows.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionRows.swift
+@@ -342,26 +342,13 @@ struct AgentSessionRow: View {
+         .accessibilityValue(isSelected ? "Selected" : "Not selected")
+         .accessibilityAction(named: Text(isSelected ? "Deselect chat" : "Select chat"), toggleSelection)
++#if os(Linux)
++        .popover(isPresented: $showDeleteConfirmation, arrowEdge: .bottom) {
++            deleteConfirmationPopover
++        }
++#else
+         .popover(isPresented: $showDeleteConfirmation, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) {
+-            VStack(alignment: .leading, spacing: 12) {
+-                Text("Delete chat?")
+-                    .font(.headline)
+-                Text("This permanently deletes this chat.")
+-                    .font(.subheadline)
+-                    .foregroundStyle(.secondary)
+-                HStack {
+-                    Spacer()
+-                    Button("Cancel") {
+-                        showDeleteConfirmation = false
+-                    }
+-                    Button("Delete") {
+-                        showDeleteConfirmation = false
+-                        onDelete()
+-                    }
+-                    .keyboardShortcut(.defaultAction)
+-                }
+-            }
+-            .padding()
+-            .frame(width: 280)
++            deleteConfirmationPopover
+         }
++#endif
+         .sheet(isPresented: $showRenameAlert) {
+             AgentSessionRenameSheet(
+@@ -378,4 +365,27 @@ struct AgentSessionRow: View {
+     }
+ 
++    private var deleteConfirmationPopover: some View {
++        VStack(alignment: .leading, spacing: 12) {
++            Text("Delete chat?")
++                .font(.headline)
++            Text("This permanently deletes this chat.")
++                .font(.subheadline)
++                .foregroundStyle(.secondary)
++            HStack {
++                Spacer()
++                Button("Cancel") {
++                    showDeleteConfirmation = false
++                }
++                Button("Delete") {
++                    showDeleteConfirmation = false
++                    onDelete()
++                }
++                .keyboardShortcut(.defaultAction)
++            }
++        }
++        .padding()
++        .frame(width: 280)
++    }
++
+     /// True when this row should advertise that it was opened by an
+     /// external MCP client. Only root rows wear this cue — sub-agent
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionsSidebarView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionsSidebarView.swift
+index a3d69b57..f4706be1 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionsSidebarView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentSessionsSidebarView.swift
+@@ -85,4 +85,15 @@ struct AgentModeSessionsSidebarView: View {
+         #endif
+         VStack(spacing: 0) {
++            #if os(Linux)
++            HStack(spacing: 8) {
++                TextField("Search chats", text: agentModeVM.sidebarSearchBinding())
++                    .adwaitaStyle("omni-search")
++                    .frame(maxWidth: .infinity)
++                Button { Task { await agentModeVM.createAndActivateSessionTab() } } label: {
++                    Image(systemName: "square.and.pencil")
++                }.adwaitaStyle("flat circular").help("New chat")
++            }
++            .padding(12)
++            #else
+             // Search box at top
+             HStack(spacing: topBarSpacing) {
+@@ -100,4 +111,5 @@ struct AgentModeSessionsSidebarView: View {
+             ))
+ 
++            #endif
+             AgentModeSessionsListView(
+                 agentModeVM: agentModeVM,
+@@ -107,4 +119,7 @@ struct AgentModeSessionsSidebarView: View {
+             )
+ 
++            #if os(Linux)
++            Spacer()
++            #endif
+             // Always-visible workspace roots section at bottom
+             AgentWorkspaceRootsSectionView(
+@@ -138,5 +153,15 @@ struct AgentModeSessionsSidebarView: View {
+                 )
+             )
++            #if os(Linux)
++            .padding(12)
++            .adwaitaStyle("omni-inset omni-pills")
++            .padding(10)
++            #endif
+         }
++        #if os(Linux)
++        .adwaitaStyle("omni-side")
++        .onReceive(promptManager.$activeComposeTabID) { _ in }
++        .onReceive(promptManager.$currentComposeTabs) { _ in }
++        #endif
+     }
+ 
+@@ -251,5 +276,5 @@ struct AgentModeSessionsSidebarView: View {
+ // MARK: - Sessions List
+ 
+-private struct AgentSidebarSelectionRenderIdentity: Equatable {
++private struct AgentSidebarSelectionRenderIdentity: Hashable {
+     let workspaceID: UUID?
+     let renderedOrder: [AgentSidebarSelectionIdentity]
+@@ -339,4 +364,9 @@ struct AgentModeSessionsListView: View {
+     @AppStorage(SettingKeys.agentModeShowComposeTabsWithoutAgentSessions)
+     private var showComposeTabsWithoutAgentSessions = false
++    #if os(Linux)
++    private let linuxShowsBlankTabs = true
++    #else
++    private let linuxShowsBlankTabs = false
++    #endif
+     @ObservedObject private var fontScale = FontScaleManager.shared
+     private var fontPreset: FontScalePreset {
+@@ -396,4 +426,44 @@ struct AgentModeSessionsListView: View {
+     }
+ 
++    @ViewBuilder
++    private func clearArchivedConfirmation(
++        snapshot: AgentModeViewModel.SidebarListProjection
++    ) -> some View {
++        VStack(alignment: .leading, spacing: 12) {
++            Text("Clear archived sessions?")
++                .font(.headline)
++            Text("This permanently deletes \(snapshot.archivedSessionTabsForHeader.count) archived sessions. Related active and archived sub-agent chats may also be deleted.")
++                .font(.subheadline)
++                .foregroundStyle(.secondary)
++            HStack {
++                Spacer()
++                Button("Cancel") {
++                    showingClearArchivedConfirmation = false
++                }
++                Button("Clear") {
++                    showingClearArchivedConfirmation = false
++                    guard let workspaceID = snapshot.workspaceID else { return }
++                    let archivedTargets = Set(snapshot.archivedSessionTabsForHeader.map {
++                        PromptViewModel.ArchivedTabMutationTarget(
++                            stashedTabID: $0.id,
++                            tabID: $0.tab.id
++                        )
++                    })
++                    performBulkAction(.delete, targets: .init(
++                        workspaceID: workspaceID,
++                        activeDeleteTabIDs: [],
++                        archivedDeleteTargets: archivedTargets,
++                        stashTabIDs: [],
++                        pinTabIDs: [],
++                        unpinTabIDs: []
++                    ))
++                }
++                .keyboardShortcut(.defaultAction)
++            }
++        }
++        .padding()
++        .frame(width: 300)
++    }
++
+     var body: some View {
+         #if DEBUG
+@@ -412,5 +482,5 @@ struct AgentModeSessionsListView: View {
+             sidebarSnapshot: sidebarSnapshot,
+             archivedSessionsExpanded: archivedSessionsExpanded,
+-            showComposeTabsWithoutAgentSessions: showComposeTabsWithoutAgentSessions
++            showComposeTabsWithoutAgentSessions: showComposeTabsWithoutAgentSessions || linuxShowsBlankTabs
+         )
+         let selectionRenderIdentity = AgentSidebarSelectionRenderIdentity(
+@@ -444,92 +514,21 @@ struct AgentModeSessionsListView: View {
+             ScrollView {
+                 VStack(spacing: listRowSpacing) {
+-                    ForEach(activeSections) { section in
+-                        AgentSidebarDateSectionHeader(
+-                            title: section.bucket.title,
+-                            isFirst: section.id == firstActiveSectionID
+-                        )
+-
+-                        ForEach(section.groups) { group in
+-                            ForEach(group.rows, id: \.id) { session in
+-                                let hasAgentSession = session.sessionID != nil
+-                                let runState: AgentSessionRunState = hasAgentSession
+-                                    ? agentModeVM.runState(for: session.tabID)
+-                                    : .idle
+-                                let attentionRunState: AgentSessionRunState? = hasAgentSession
+-                                    ? sidebarUI.snapshot.attentionRunStateByTabID[session.tabID]
+-                                    : nil
+-                                let toggleThreadAction: (() -> Void)? = session.hasThreadChildren
+-                                    ? { agentModeVM.requestSidebarThreadDisclosureToggle(for: session) }
+-                                    : nil
+-                                let stashAction: (() -> Void)? = session.canStash
+-                                    ? { performSingleActiveBulkAction(.stash, tabID: session.tabID, workspaceID: snapshot.workspaceID) }
+-                                    : nil
+-                                let dismissAttentionAction: (() -> Void)? = hasAgentSession
+-                                    ? {
+-                                        guard agentModeVM.workspaceManager?.activeWorkspaceID == snapshot.workspaceID else { return }
+-                                        agentModeVM.dismissSidebarRunAttention(tabID: session.tabID)
+-                                    }
+-                                    : nil
+-
+-                                AgentSessionRow(
+-                                    title: session.title,
+-                                    isActive: session.tabID == currentTabID,
+-                                    isPinned: session.isPinned,
+-                                    isMCPControlled: session.isMCPControlled,
+-                                    runState: runState,
+-                                    attentionRunState: attentionRunState,
+-                                    worktree: session.worktree,
+-                                    worktreeMergeAttention: session.worktreeMergeAttention,
+-                                    threadDepth: session.depth,
+-                                    hasThreadChildren: session.hasThreadChildren,
+-                                    isThreadCollapsed: session.isThreadCollapsed,
+-                                    hiddenThreadDescendantCount: session.hiddenThreadDescendantCount,
+-                                    hiddenThreadDescendantAttentionCount: session.hiddenThreadDescendantAttentionCount,
+-                                    onToggleThreadCollapse: toggleThreadAction,
+-                                    isSelected: selectionState.selectedIdentities.contains(.active(tabID: session.tabID)),
+-                                    isSelectionMode: selectionState.isSelectionMode,
+-                                    isSelectionEnabled: selectionState.inFlightAction == nil,
+-                                    onSelectionGesture: { gesture in
+-                                        agentModeVM.handleSidebarSelectionGesture(
+-                                            gesture,
+-                                            identity: .active(tabID: session.tabID),
+-                                            renderedOrder: snapshot.renderedSelectionOrder,
+-                                            workspaceID: snapshot.workspaceID
+-                                        )
+-                                    },
+-                                    onSelect: {
+-                                        Task {
+-                                            guard agentModeVM.workspaceManager?.activeWorkspaceID == snapshot.workspaceID else { return }
+-                                            await promptManager.switchComposeTab(session.tabID)
+-                                        }
+-                                    },
+-                                    onTogglePin: {
+-                                        performSingleActiveBulkAction(
+-                                            session.isPinned ? .unpin : .pin,
+-                                            tabID: session.tabID,
+-                                            workspaceID: snapshot.workspaceID
+-                                        )
+-                                    },
+-                                    onStash: stashAction,
+-                                    onDelete: {
+-                                        #if DEBUG
+-                                            agentModeVM.debugBeginSidebarDeleteRequest(
+-                                                tabID: session.tabID,
+-                                                source: "AgentSessionsSidebarView.rowDelete",
+-                                                reason: "row_delete_confirmation"
+-                                            )
+-                                        #endif
+-                                        performSingleActiveBulkAction(.delete, tabID: session.tabID, workspaceID: snapshot.workspaceID)
+-                                    },
+-                                    onRename: { newName in
+-                                        guard agentModeVM.workspaceManager?.activeWorkspaceID == snapshot.workspaceID else { return }
+-                                        agentModeVM.renameSession(tabID: session.tabID, to: newName)
+-                                    },
+-                                    onDismissAttention: dismissAttentionAction,
+-                                    sessionIDCopyAction: .systemClipboard(sessionID: session.sessionID)
+-                                )
++                    #if os(Linux)
++                    if snapshot.pagedSessions.isEmpty {
++                        if sidebarSnapshot.searchText.isEmpty {
++                            ForEach(promptManager.currentComposeTabs) { tab in
++                                linuxChatRow(tab.name, id: tab.id)
+                             }
++                        } else {
++                            Text("No matching chats").adwaitaStyle("omni-muted")
+                         }
+                     }
++                    #endif
++                    activeSessionSections(
++                        activeSections,
++                        firstSectionID: firstActiveSectionID,
++                        snapshot: snapshot,
++                        selectionState: selectionState
++                    )
+ 
+                     if snapshot.hasMoreSessions {
+@@ -547,99 +546,5 @@ struct AgentModeSessionsListView: View {
+                     }
+ 
+-                    if !snapshot.archivedSessionTabsForHeader.isEmpty {
+-                        Divider()
+-                            .padding(.vertical, dividerVerticalPadding)
+-
+-                        VStack(spacing: listRowSpacing) {
+-                            HStack(spacing: archivedHeaderSpacing) {
+-                                Button {
+-                                    withAnimation(.easeInOut(duration: 0.15)) {
+-                                        archivedSessionsExpanded.toggle()
+-                                    }
+-                                } label: {
+-                                    HStack(spacing: archivedHeaderSpacing) {
+-                                        Image(systemName: "chevron.right")
+-                                            .font(.system(size: fontPreset.scaledClamped(11, max: 14), weight: .semibold))
+-                                            .foregroundStyle(.secondary)
+-                                            .rotationEffect(.degrees(archivedSessionsExpanded ? 90 : 0))
+-                                            .animation(.easeInOut(duration: 0.15), value: archivedSessionsExpanded)
+-                                        Image(systemName: "archivebox")
+-                                            .font(.system(size: fontPreset.scaledClamped(13, max: 16)))
+-                                            .foregroundStyle(.secondary)
+-                                        Text("Archived Sessions")
+-                                            .font(fontPreset.swiftUIFont(sizeAtNormal: 12, weight: .semibold))
+-                                            .foregroundStyle(.secondary)
+-                                        Text("\(snapshot.archivedSessionTabsForHeader.count)")
+-                                            .font(fontPreset.swiftUIFont(sizeAtNormal: 11))
+-                                            .foregroundStyle(.tertiary)
+-                                        Spacer()
+-                                    }
+-                                    .contentShape(Rectangle())
+-                                }
+-                                .buttonStyle(.plain)
+-
+-                                Button("Clear…") {
+-                                    showingClearArchivedConfirmation = true
+-                                }
+-                                .buttonStyle(.plain)
+-                                .font(fontPreset.swiftUIFont(sizeAtNormal: 11, weight: .medium))
+-                                .foregroundStyle(.tertiary)
+-                                .disabled(selectionState.isSelectionMode)
+-                                .popover(isPresented: $showingClearArchivedConfirmation, arrowEdge: .bottom) {
+-                                    VStack(alignment: .leading, spacing: 12) {
+-                                        Text("Clear archived sessions?")
+-                                            .font(.headline)
+-                                        Text("This permanently deletes \(snapshot.archivedSessionTabsForHeader.count) archived sessions. Related active and archived sub-agent chats may also be deleted.")
+-                                            .font(.subheadline)
+-                                            .foregroundStyle(.secondary)
+-                                        HStack {
+-                                            Spacer()
+-                                            Button("Cancel") {
+-                                                showingClearArchivedConfirmation = false
+-                                            }
+-                                            Button("Clear") {
+-                                                showingClearArchivedConfirmation = false
+-                                                guard let workspaceID = snapshot.workspaceID else { return }
+-                                                let archivedTargets = Set(snapshot.archivedSessionTabsForHeader.map {
+-                                                    PromptViewModel.ArchivedTabMutationTarget(
+-                                                        stashedTabID: $0.id,
+-                                                        tabID: $0.tab.id
+-                                                    )
+-                                                })
+-                                                performBulkAction(.delete, targets: .init(
+-                                                    workspaceID: workspaceID,
+-                                                    activeDeleteTabIDs: [],
+-                                                    archivedDeleteTargets: archivedTargets,
+-                                                    stashTabIDs: [],
+-                                                    pinTabIDs: [],
+-                                                    unpinTabIDs: []
+-                                                ))
+-                                            }
+-                                            .keyboardShortcut(.defaultAction)
+-                                        }
+-                                    }
+-                                    .padding()
+-                                    .frame(width: 300)
+-                                }
+-                            }
+-                            .padding(.horizontal, archivedHeaderHorizontalPadding)
+-                            .padding(.bottom, archivedHeaderBottomPadding)
+-
+-                            if archivedSessionsExpanded {
+-                                ArchivedSessionsList(
+-                                    tabs: snapshot.pagedArchivedSessionTabsForRows,
+-                                    hasMore: snapshot.hasMoreArchivedSessions,
+-                                    remainingCount: snapshot.remainingArchivedSessionCount,
+-                                    dateInfoByStashedTabID: snapshot.archivedDateInfoByStashedTabID,
+-                                    sessionIDByStashedTabID: snapshot.archivedSessionIDByStashedTabID,
+-                                    workspaceID: snapshot.workspaceID,
+-                                    selectionState: selectionState,
+-                                    renderedOrder: snapshot.renderedSelectionOrder,
+-                                    agentModeVM: agentModeVM,
+-                                    promptManager: promptManager
+-                                )
+-                            }
+-                        }
+-                    }
++                    archivedSessionsSection(snapshot: snapshot, selectionState: selectionState)
+                 }
+                 .padding(.horizontal, listHorizontalPadding)
+@@ -663,4 +568,206 @@ struct AgentModeSessionsListView: View {
+     }
+ 
++    @ViewBuilder
++    private func activeSessionSections(
++        _ sections: [AgentSidebarActiveDateSection],
++        firstSectionID: UUID?,
++        snapshot: AgentModeViewModel.SidebarListProjection,
++        selectionState: AgentSidebarSelectionState
++    ) -> some View {
++        ForEach(sections) { section in
++            AgentSidebarDateSectionHeader(
++                title: section.bucket.title,
++                isFirst: section.id == firstSectionID
++            )
++            ForEach(section.groups) { group in
++                ForEach(group.rows, id: \.id) { session in
++                    activeSessionRow(
++                        session,
++                        snapshot: snapshot,
++                        selectionState: selectionState
++                    )
++                }
++            }
++        }
++    }
++
++    @ViewBuilder
++    private func archivedSessionsSection(
++        snapshot: AgentModeViewModel.SidebarListProjection,
++        selectionState: AgentSidebarSelectionState
++    ) -> some View {
++        if !snapshot.archivedSessionTabsForHeader.isEmpty {
++            Divider()
++                .padding(.vertical, dividerVerticalPadding)
++
++            VStack(spacing: listRowSpacing) {
++                HStack(spacing: archivedHeaderSpacing) {
++                    Button {
++                        withAnimation(.easeInOut(duration: 0.15)) {
++                            archivedSessionsExpanded.toggle()
++                        }
++                    } label: {
++                        HStack(spacing: archivedHeaderSpacing) {
++                            Image(systemName: "chevron.right")
++                                .font(.system(size: fontPreset.scaledClamped(11, max: 14), weight: .semibold))
++                                .foregroundStyle(.secondary)
++                                .rotationEffect(.degrees(archivedSessionsExpanded ? 90 : 0))
++                                .animation(.easeInOut(duration: 0.15), value: archivedSessionsExpanded)
++                            Image(systemName: "archivebox")
++                                .font(.system(size: fontPreset.scaledClamped(13, max: 16)))
++                                .foregroundStyle(.secondary)
++                            Text("Archived Sessions")
++                                .font(fontPreset.swiftUIFont(sizeAtNormal: 12, weight: .semibold))
++                                .foregroundStyle(.secondary)
++                            Text(String(snapshot.archivedSessionTabsForHeader.count))
++                                .font(fontPreset.swiftUIFont(sizeAtNormal: 11))
++                                .foregroundStyle(.tertiary)
++                            Spacer()
++                        }
++                        .contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain)
++
++                    Button("Clear…") {
++                        showingClearArchivedConfirmation = true
++                    }
++                    .buttonStyle(.plain)
++                    .font(fontPreset.swiftUIFont(sizeAtNormal: 11, weight: .medium))
++                    .foregroundStyle(.tertiary)
++                    .disabled(selectionState.isSelectionMode)
++                    .popover(isPresented: $showingClearArchivedConfirmation, arrowEdge: .bottom) {
++                        clearArchivedConfirmation(snapshot: snapshot)
++                    }
++                }
++                .padding(.horizontal, archivedHeaderHorizontalPadding)
++                .padding(.bottom, archivedHeaderBottomPadding)
++
++                if archivedSessionsExpanded {
++                    ArchivedSessionsList(
++                        tabs: snapshot.pagedArchivedSessionTabsForRows,
++                        hasMore: snapshot.hasMoreArchivedSessions,
++                        remainingCount: snapshot.remainingArchivedSessionCount,
++                        dateInfoByStashedTabID: snapshot.archivedDateInfoByStashedTabID,
++                        sessionIDByStashedTabID: snapshot.archivedSessionIDByStashedTabID,
++                        workspaceID: snapshot.workspaceID,
++                        selectionState: selectionState,
++                        renderedOrder: snapshot.renderedSelectionOrder,
++                        agentModeVM: agentModeVM,
++                        promptManager: promptManager
++                    )
++                }
++            }
++        }
++    }
++
++    #if os(Linux)
++    private func linuxChatRow(_ title: String, id: UUID) -> some View {
++        let active = promptManager.activeComposeTabID == id
++        return Button(title) { Task { await promptManager.switchComposeTab(id) } }
++            .adwaitaStyle(active ? "flat omni-choice omni-chat omni-selected" : "flat omni-choice omni-chat")
++            .help(title)
++    }
++    #endif
++
++    private func activeSessionRow(
++        _ session: AgentModeViewModel.SidebarSession,
++        snapshot: AgentModeViewModel.SidebarListProjection,
++        selectionState: AgentSidebarSelectionState
++    ) -> some View {
++        let hasAgentSession = session.sessionID != nil
++        let runState: AgentSessionRunState = hasAgentSession
++            ? agentModeVM.runState(for: session.tabID)
++            : .idle
++        let attentionRunState: AgentSessionRunState? = hasAgentSession
++            ? sidebarUI.snapshot.attentionRunStateByTabID[session.tabID]
++            : nil
++        let toggleThreadAction: (() -> Void)? = session.hasThreadChildren
++            ? { agentModeVM.requestSidebarThreadDisclosureToggle(for: session) }
++            : nil
++        let stashAction: (() -> Void)? = session.canStash
++            ? { performSingleActiveBulkAction(.stash, tabID: session.tabID, workspaceID: snapshot.workspaceID) }
++            : nil
++        let dismissAttentionAction: (() -> Void)? = hasAgentSession
++            ? {
++                guard agentModeVM.workspaceManager?.activeWorkspaceID == snapshot.workspaceID else { return }
++                agentModeVM.dismissSidebarRunAttention(tabID: session.tabID)
++            }
++            : nil
++
++        #if os(Linux)
++        return linuxChatRow(session.title, id: session.tabID)
++            .padding(.leading, CGFloat(min(4, session.depth)) * 12)
++            .contextMenu {
++                Button(session.isPinned ? "Unpin" : "Pin") {
++                    performSingleActiveBulkAction(session.isPinned ? .unpin : .pin,
++                                                  tabID: session.tabID, workspaceID: snapshot.workspaceID)
++                }
++                if let toggleThreadAction {
++                    Button(session.isThreadCollapsed ? "Expand thread" : "Collapse thread", action: toggleThreadAction)
++                }
++                if let stashAction { Button("Archive", action: stashAction) }
++                if let dismissAttentionAction { Button("Dismiss notification", action: dismissAttentionAction) }
++            }
++        #else
++        return AgentSessionRow(
++            title: session.title,
++            isActive: session.tabID == currentTabID,
++            isPinned: session.isPinned,
++            isMCPControlled: session.isMCPControlled,
++            runState: runState,
++            attentionRunState: attentionRunState,
++            worktree: session.worktree,
++            worktreeMergeAttention: session.worktreeMergeAttention,
++            threadDepth: session.depth,
++            hasThreadChildren: session.hasThreadChildren,
++            isThreadCollapsed: session.isThreadCollapsed,
++            hiddenThreadDescendantCount: session.hiddenThreadDescendantCount,
++            hiddenThreadDescendantAttentionCount: session.hiddenThreadDescendantAttentionCount,
++            onToggleThreadCollapse: toggleThreadAction,
++            isSelected: selectionState.selectedIdentities.contains(.active(tabID: session.tabID)),
++            isSelectionMode: selectionState.isSelectionMode,
++            isSelectionEnabled: selectionState.inFlightAction == nil,
++            onSelectionGesture: { gesture in
++                agentModeVM.handleSidebarSelectionGesture(
++                    gesture,
++                    identity: .active(tabID: session.tabID),
++                    renderedOrder: snapshot.renderedSelectionOrder,
++                    workspaceID: snapshot.workspaceID
++                )
++            },
++            onSelect: {
++                Task {
++                    guard agentModeVM.workspaceManager?.activeWorkspaceID == snapshot.workspaceID else { return }
++                    await promptManager.switchComposeTab(session.tabID)
++                }
++            },
++            onTogglePin: {
++                performSingleActiveBulkAction(
++                    session.isPinned ? .unpin : .pin,
++                    tabID: session.tabID,
++                    workspaceID: snapshot.workspaceID
++                )
++            },
++            onStash: stashAction,
++            onDelete: {
++                #if DEBUG
++                    agentModeVM.debugBeginSidebarDeleteRequest(
++                        tabID: session.tabID,
++                        source: "AgentSessionsSidebarView.rowDelete",
++                        reason: "row_delete_confirmation"
++                    )
++                #endif
++                performSingleActiveBulkAction(.delete, tabID: session.tabID, workspaceID: snapshot.workspaceID)
++            },
++            onRename: { newName in
++                guard agentModeVM.workspaceManager?.activeWorkspaceID == snapshot.workspaceID else { return }
++                agentModeVM.renameSession(tabID: session.tabID, to: newName)
++            },
++            onDismissAttention: dismissAttentionAction,
++            sessionIDCopyAction: .systemClipboard(sessionID: session.sessionID)
++        )
++        #endif
++    }
++
+     private func bulkActionBar(
+         selectionState: AgentSidebarSelectionState,
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentTogglePills.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentTogglePills.swift
+index a4276f37..a120e828 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentTogglePills.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentTogglePills.swift
+@@ -1,4 +1,11 @@
+ import SwiftUI
+ 
++#if os(Linux)
++    import OmniUICore
++    private typealias RepoPromptAgentTooltipAttributedString = OmniUICore.AttributedString
++#else
++    private typealias RepoPromptAgentTooltipAttributedString = AttributedString
++#endif
++
+ // MARK: - Auto Edit Pill
+ 
+@@ -63,9 +70,11 @@ struct AgentInterviewPill: View {
+     }
+ 
+-    private var tooltipText: AttributedString {
+-        var text = AttributedString(tooltipPlainText)
++    private var tooltipText: RepoPromptAgentTooltipAttributedString {
++        var text = RepoPromptAgentTooltipAttributedString(tooltipPlainText)
++        #if !os(Linux)
+         if let range = text.range(of: isOn ? "on" : "off") {
+             text[range].foregroundColor = isOn ? .green : .red
+         }
++        #endif
+         return text
+     }
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentWorkspaceRootsSectionView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentWorkspaceRootsSectionView.swift
+index 5e756248..8d1efbe9 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentWorkspaceRootsSectionView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Components/AgentWorkspaceRootsSectionView.swift
+@@ -31,4 +31,7 @@ struct AgentWorkspaceRootsSectionView: View {
+     @State private var addFolderError: String?
+     @State private var hoveredRootID: UUID?
++    #if os(Linux)
++    @State private var folderActionsID: UUID?
++    #endif
+     @FocusState private var focusedRootAction: RootActionFocus?
+     @State private var showModelsPopover = false
+@@ -244,7 +247,9 @@ struct AgentWorkspaceRootsSectionView: View {
+                 .padding(.bottom, bottomBarBottomPadding)
+         }
++        #if !os(Linux)
+         .background(panelBackground)
+         .clipShape(RoundedRectangle(cornerRadius: panelCornerRadius, style: .continuous))
+         .shadow(color: .black.opacity(0.15), radius: 8, x: 0, y: -2)
++        #endif
+         .padding(.horizontal, panelHorizontalPadding)
+         .padding(.bottom, panelBottomPadding)
+@@ -277,4 +282,8 @@ struct AgentWorkspaceRootsSectionView: View {
+     private var headerSection: some View {
+         HStack(spacing: headerButtonSpacing) {
++            #if os(Linux)
++            workspaceDropdown.frame(maxWidth: .infinity, alignment: .leading)
++            codemapStatusTag
++            #else
+             Text("Workspace")
+                 .font(fontPreset.swiftUIFont(sizeAtNormal: 11, weight: .medium))
+@@ -291,4 +300,5 @@ struct AgentWorkspaceRootsSectionView: View {
+ 
+             Spacer(minLength: 0)
++            #endif
+ 
+             Button(action: {
+@@ -303,6 +313,10 @@ struct AgentWorkspaceRootsSectionView: View {
+             .buttonStyle(CustomButtonStyle(verticalPadding: 0, horizontalPadding: 8, height: 26))
+             .hoverTooltip("Exit Workspace", .top)
++            #if os(Linux)
++            .disabled(rootsStore.workspaceManagerForPicker.activeWorkspace?.isSystemWorkspace ?? true)
++            #else
+             .disabled(rootsStore.isExitDisabled)
+             .opacity(rootsStore.isExitDisabled ? 0.5 : 1)
++            #endif
+         }
+     }
+@@ -313,8 +327,13 @@ struct AgentWorkspaceRootsSectionView: View {
+             showCodemapPopover.toggle()
+         } label: {
++            #if os(Linux)
++            // GTK progress bars request more width than a compact sidebar allows.
++            Text(summary.progressPercentage.map { "Code Map \($0)%" } ?? summary.label)
++            #else
+             ViewThatFits(in: .horizontal) {
+                 codemapStatusTagLabel(summary, showsText: true)
+                 codemapStatusTagLabel(summary, showsText: false)
+             }
++            #endif
+         }
+         .buttonStyle(CustomButtonStyle(verticalPadding: 0, horizontalPadding: 8, height: 26))
+@@ -516,8 +535,13 @@ struct AgentWorkspaceRootsSectionView: View {
+         ) {
+             HStack(spacing: fontPreset.scaledClamped(4, max: 6)) {
++                #if os(Linux)
++                Text(rootsStore.workspaceManagerForPicker.activeWorkspace?.name ?? rootsStore.workspaceLabel)
++                    .lineLimit(1)
++                #else
+                 Text(rootsStore.workspaceLabel)
+                     .font(fontPreset.swiftUIFont(sizeAtNormal: 12))
+                     .lineLimit(1)
+                     .truncationMode(.middle)
++                #endif
+                 Image(systemName: "chevron.down")
+                     .font(fontPreset.swiftUIFont(sizeAtNormal: 9))
+@@ -538,7 +562,9 @@ struct AgentWorkspaceRootsSectionView: View {
+         .padding(.vertical, folderCardVerticalPadding)
+         .padding(.horizontal, folderCardHorizontalPadding)
++        #if !os(Linux)
+         .overlay(alignment: .top) {
+             Divider().opacity(0.4).padding(.horizontal, fontPreset.scaledClamped(8, max: 12))
+         }
++        #endif
+     }
+ 
+@@ -604,4 +630,31 @@ struct AgentWorkspaceRootsSectionView: View {
+     private func rootRow(_ row: AgentWorkspaceRootRow) -> some View {
+         let hasMultipleRoots = roots.count > 1
++        #if os(Linux)
++        // Capturing a context menu while rebuilding a GTK row can change the
++        // action IDs of the composer. Build these actions only when requested.
++        return VStack(alignment: .leading, spacing: rootLineSpacing) {
++            HStack(spacing: 8) {
++                rootIdentityLine(row).frame(maxWidth: .infinity, alignment: .leading)
++                Button("Actions") { folderActionsID = row.id }
++                    .accessibilityLabel("Actions for " + row.name)
++            }
++            if rowHasContextLine(row) {
++                rootContextLine(row)
++            }
++        }
++        .padding(.horizontal, rootRowHorizontalPadding)
++        .padding(.vertical, rootRowVerticalPadding)
++        .sheet(isPresented: Binding(
++            get: { folderActionsID == row.id },
++            set: { if !$0 { folderActionsID = nil } }
++        )) {
++            VStack(alignment: .leading, spacing: 10) {
++                Text(row.name).bold()
++                rootRowContextMenu(row, hasMultipleRoots: hasMultipleRoots)
++                Button("Close") { folderActionsID = nil }
++            }
++            .padding(12)
++        }
++        #else
+         let isHovered = hoveredRootID == row.id
+         let hasFocusedAction = focusedRootAction?.rowID == row.id
+@@ -637,4 +690,5 @@ struct AgentWorkspaceRootsSectionView: View {
+         }
+         .hoverTooltip(row.fullPath, .top)
++        #endif
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatOptionsMenuPresenter.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatOptionsMenuPresenter.swift
+index c57731a7..4d5e9f2b 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatOptionsMenuPresenter.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatOptionsMenuPresenter.swift
+@@ -56,6 +56,14 @@ private final class AgentChatOptionsMenuItem: NSMenuItem {
+     init(title: String, symbolName: String, handler: @escaping () -> Void) {
+         self.handler = handler
++#if os(Linux)
++        super.init(title: title, action: Selector("performHandler:"), keyEquivalent: "")
++        target = self
++        _omniRegisterSelectorAction(Selector("performHandler:")) { [weak self] _ in
++            self?.handler()
++        }
++#else
+         super.init(title: title, action: #selector(performHandler(_:)), keyEquivalent: "")
+         target = self
++#endif
+         image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)
+     }
+@@ -66,8 +74,15 @@ private final class AgentChatOptionsMenuItem: NSMenuItem {
+     }
+ 
++#if os(Linux)
++    private func performHandler(_ sender: NSMenuItem) {
++        _ = sender
++        handler()
++    }
++#else
+     @objc private func performHandler(_ sender: NSMenuItem) {
+         _ = sender
+         handler()
+     }
++#endif
+ }
+ 
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatTitleClusterView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatTitleClusterView.swift
+index 2aac673e..b8602321 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatTitleClusterView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Titlebar/AgentChatTitleClusterView.swift
+@@ -48,4 +48,5 @@ struct AgentChatTitleClusterView: View {
+ }
+ 
++#if !os(Linux)
+ final class AgentChatOptionsButton: NSButton {
+     private var trackingArea: NSTrackingArea?
+@@ -173,2 +174,37 @@ private struct AgentChatOptionsMenuButton: NSViewRepresentable {
+     }
+ }
++#else
++private struct AgentChatOptionsMenuButton: View {
++    let menuSnapshot: () -> AgentChatOptionsMenuSnapshot?
++    let menuActions: AgentChatOptionsMenuActions
++
++    var body: some View {
++        Menu {
++            if let snapshot = menuSnapshot() {
++                Button(snapshot.isPinned ? "Unpin" : "Pin") {
++                    menuActions.togglePin(snapshot.target)
++                }
++                Button("Rename") {
++                    menuActions.rename(snapshot.target)
++                }
++                Button("Stash") {
++                    menuActions.stash(snapshot.target)
++                }
++                Button("Handoff") {
++                    menuActions.copyHandoffPrompt(snapshot.target)
++                }
++                Divider()
++                Button("Delete", role: .destructive) {
++                    menuActions.delete(snapshot.target)
++                }
++            }
++        } label: {
++            Image(systemName: "ellipsis")
++                .frame(width: 26, height: 24)
++                .accessibilityLabel("Chat Options")
++                .accessibilityIdentifier("AgentChatOptionsButton")
++        }
++        .buttonStyle(.plain)
++    }
++}
++#endif
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/AgentWorktreeMergeReviewCard.swift b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/AgentWorktreeMergeReviewCard.swift
+index 7774c1a6..4e108ae5 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/AgentWorktreeMergeReviewCard.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/AgentWorktreeMergeReviewCard.swift
+@@ -31,63 +31,65 @@ struct AgentWorktreeMergeReviewCard: View {
+ 
+     var body: some View {
++        cardContent
++            .padding(12)
++            .background(Color.purple.opacity(0.06))
++            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
++            .overlay(cardBorder)
++            .onAppear(perform: loadDiffExcerptIfNeeded)
++    }
++
++    private var cardContent: some View {
+         VStack(alignment: .leading, spacing: 10) {
+             header
+-
+             endpointsRow
+-
+             if !review.visualization.isEmpty {
+                 visualizationBlock
+             }
+-
+             preflightRow
+-
+             if let summary {
+                 summaryRow(summary)
+             }
+-
+             if let artifacts = review.artifacts {
+                 artifactPathsBlock(artifacts)
+             }
+-
+             diffExcerptBlock
++            actionsRow
++        }
++    }
+ 
+-            HStack {
+-                Button {
+-                    onCancel("Cancelled by user")
+-                } label: {
+-                    HStack(spacing: 4) {
+-                        Text("Cancel")
+-                        Text("⌘⌫")
+-                            .font(.caption2)
+-                            .opacity(0.6)
+-                    }
+-                }
+-                .buttonStyle(.bordered)
+-                .keyboardShortcut(.delete, modifiers: .command)
+-                .hoverTooltip("Cancel merge review (⌘⌫)")
+-
+-                Spacer()
+-
+-                Button(action: onAccept) {
+-                    HStack(spacing: 4) {
+-                        Text("Merge")
+-                        Text("⌘⏎")
+-                            .font(.caption2)
+-                            .opacity(0.6)
+-                    }
+-                }
+-                .buttonStyle(.borderedProminent)
+-                .keyboardShortcut(.return, modifiers: .command)
+-                .hoverTooltip("Apply merge (⌘⏎)")
++    private var cardBorder: some View {
++        RoundedRectangle(cornerRadius: 8, style: .continuous)
++            .stroke(Color.purple.opacity(0.32), lineWidth: 1)
++    }
++
++    private var actionsRow: some View {
++        HStack {
++            Button {
++                onCancel("Cancelled by user")
++            } label: {
++                actionLabel(title: "Cancel", shortcut: "⌘⌫")
++            }
++            .buttonStyle(.bordered)
++            .keyboardShortcut(.delete, modifiers: .command)
++            .hoverTooltip("Cancel merge review (⌘⌫)")
++
++            Spacer()
++
++            Button(action: onAccept) {
++                actionLabel(title: "Merge", shortcut: "⌘⏎")
+             }
++            .buttonStyle(.borderedProminent)
++            .keyboardShortcut(.return, modifiers: .command)
++            .hoverTooltip("Apply merge (⌘⏎)")
++        }
++    }
++
++    private func actionLabel(title: String, shortcut: String) -> some View {
++        HStack(spacing: 4) {
++            Text(title)
++            Text(shortcut)
++                .font(.caption2)
++                .opacity(0.6)
+         }
+-        .padding(12)
+-        .background(Color.purple.opacity(0.06))
+-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+-        .overlay(
+-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+-                .stroke(Color.purple.opacity(0.32), lineWidth: 1)
+-        )
+-        .onAppear(perform: loadDiffExcerptIfNeeded)
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCallChipsFlow.swift b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCallChipsFlow.swift
+index 3948667c..86291784 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCallChipsFlow.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCallChipsFlow.swift
+@@ -25,13 +25,19 @@ struct ToolCallChipsFlow: View {
+ 
+     var body: some View {
+-        let parts = buildParts()
+-        if !parts.isEmpty {
+-            parts.reduce(Text("")) { result, part in
+-                result + (result == Text("") ? Text("") : Text("  ")) + part
++        Group {
++            if !buildParts().isEmpty {
++                combinedPartsText
+             }
++        }
+             .font(.system(size: 10, weight: .medium))
+             .foregroundStyle(.primary.opacity(0.85))
+             .lineLimit(lineLimit)
+             .truncationMode(.tail)
++    }
++
++    private var combinedPartsText: Text {
++        buildParts().enumerated().reduce(Text("")) { result, entry in
++            let separator = entry.offset == 0 ? Text("") : Text("  ")
++            return result + separator + entry.element
+         }
+     }
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardContainer.swift b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardContainer.swift
+index cd08f64a..9622e4ab 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardContainer.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardContainer.swift
+@@ -152,4 +152,35 @@ struct ToolCardContainer<Content: View>: View {
+ 
+     var body: some View {
++        #if os(Linux)
++        VStack(alignment: .leading, spacing: 8) {
++            HStack(spacing: 10) {
++                if isExpandable {
++                    Button(action: toggleExpansion) {
++                        Label(title, systemImage: iconName)
++                    }.adwaitaStyle("flat")
++                } else {
++                    headerLeadingContent
++                }
++                if isExpandable, let subtitle { Text(subtitle).adwaitaStyle("omni-muted") }
++                if isExpandable, let headerStatusText { Text(headerStatusText).adwaitaStyle("omni-muted") }
++                Spacer()
++                if let headerTrailingView { headerTrailingView }
++                else if showsTimestamp, let timestamp {
++                    MessageTimestampText(date: timestamp).adwaitaStyle("omni-muted")
++                }
++                if isExpandable {
++                    Button(action: toggleExpansion) {
++                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
++                    }.adwaitaStyle("flat circular").help(isExpanded ? "Collapse" : "Expand")
++                }
++            }
++            if let detailText { Text(detailText).adwaitaStyle("omni-muted") }
++            if isExpanded && isExpandable { content() }
++        }
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .adwaitaStyle("omni-tool")
++        .padding(.horizontal, 18)
++        .preference(key: AgentToolCardRenderStatePreferenceKey.self, value: debugRenderStatePreference)
++        #else
+         HStack {
+             cardBody
+@@ -157,4 +188,5 @@ struct ToolCardContainer<Content: View>: View {
+         }
+         .preference(key: AgentToolCardRenderStatePreferenceKey.self, value: debugRenderStatePreference)
++        #endif
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardRouter.swift b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardRouter.swift
+index ace8c975..d154cee9 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardRouter.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolCardRouter.swift
+@@ -126,4 +126,5 @@ enum ToolCardRouter {
+     ]
+ 
++    @MainActor
+     static func callView(
+         for item: AgentChatItem,
+@@ -149,4 +150,5 @@ enum ToolCardRouter {
+     }
+ 
++    @MainActor
+     static func resultView(
+         for item: AgentChatItem,
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolResultPromptCard.swift b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolResultPromptCard.swift
+index 7a85463e..c9cc1b63 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolResultPromptCard.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/ToolResultPromptCard.swift
+@@ -221,4 +221,5 @@ struct ToolCardPromptCopyActionView<TrailingContent: View>: View {
+     @State private var showCopied = false
+ 
++    @MainActor
+     init(
+         label: String,
+@@ -228,5 +229,5 @@ struct ToolCardPromptCopyActionView<TrailingContent: View>: View {
+         tokenCountProvider: @escaping () async -> Int,
+         onCopy: @escaping @MainActor () -> Void,
+-        @ViewBuilder trailingContent: () -> TrailingContent = { EmptyView() }
++        @ViewBuilder trailingContent: () -> TrailingContent
+     ) {
+         self.label = label
+@@ -290,4 +291,26 @@ struct ToolCardPromptCopyActionView<TrailingContent: View>: View {
+ }
+ 
++extension ToolCardPromptCopyActionView where TrailingContent == EmptyView {
++    @MainActor
++    init(
++        label: String,
++        presetName: String,
++        canCopy: Bool,
++        unavailableReason: String?,
++        tokenCountProvider: @escaping () async -> Int,
++        onCopy: @escaping @MainActor () -> Void
++    ) {
++        self.init(
++            label: label,
++            presetName: presetName,
++            canCopy: canCopy,
++            unavailableReason: unavailableReason,
++            tokenCountProvider: tokenCountProvider,
++            onCopy: onCopy,
++            trailingContent: { EmptyView() }
++        )
++    }
++}
++
+ @MainActor
+ private func promptExportResolvedPreset(_ descriptor: ToolResultDTOs.CopyPresetDescriptorDTO?) -> CopyPreset? {
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffTextView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffTextView.swift
+index 5450f1ce..60dec85e 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffTextView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffTextView.swift
+@@ -151,5 +151,5 @@ struct UnifiedDiffTextView: NSViewRepresentable {
+     static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+         guard let textView = nsView.documentView as? NSTextView else { return }
+-        textView.textStorage?.setAttributedString(NSAttributedString())
++        textView.textStorage?.setAttributedString(NSAttributedString(string: ""))
+     }
+ 
+@@ -186,5 +186,5 @@ struct UnifiedDiffAttributedStringBuilder {
+             EditFlowPerf.Dimensions(lineCount: document.lines.count)
+         ) {
+-            let output = NSMutableAttributedString()
++            let output = NSMutableAttributedString(string: "")
+             output.beginEditing()
+             let paragraphStyle = makeParagraphStyle()
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffView.swift b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffView.swift
+index 9554fa6e..79e5f3d5 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffView.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/ToolCards/UnifiedDiffView.swift
+@@ -52,4 +52,14 @@ private struct LargeUnifiedDiffContainer: View {
+ 
+     var body: some View {
++        #if os(Linux)
++        // Foundation on Linux cannot compare AppKit font and color attributes
++        // when adjacent attributed runs merge. Keep the original +/- markers.
++        ScrollView {
++            Text(document.lines.map { $0.text }.joined(separator: "\n"))
++                .adwaitaStyle("omni-code")
++                .frame(maxWidth: .infinity, alignment: .leading)
++        }
++        .frame(height: resolvedHeight)
++        #else
+         UnifiedDiffTextView(
+             document: document,
+@@ -60,4 +70,5 @@ private struct LargeUnifiedDiffContainer: View {
+         .frame(maxWidth: .infinity)
+         .frame(height: resolvedHeight)
++        #endif
+     }
+ }
+diff --git a/Sources/RepoPrompt/Features/AgentMode/Views/Transcript/AgentTranscriptScrollOrchestrationState.swift b/Sources/RepoPrompt/Features/AgentMode/Views/Transcript/AgentTranscriptScrollOrchestrationState.swift
+index ff5a7db7..613717e3 100644
+--- a/Sources/RepoPrompt/Features/AgentMode/Views/Transcript/AgentTranscriptScrollOrchestrationState.swift
++++ b/Sources/RepoPrompt/Features/AgentMode/Views/Transcript/AgentTranscriptScrollOrchestrationState.swift
+@@ -72,8 +72,6 @@ final class AgentTranscriptScrollEngine: ObservableObject {
+     }
+ 
+-    nonisolated deinit {
+-        // Defensive cleanup. deinit does not run on the main actor.
+-        // Task.cancel() is safe from any thread; DispatchWorkItem.cancel()
+-        // is also thread-safe. Access the underlying cancellables directly.
++    deinit {
++        // Defensive cleanup for any scheduled work still owned by this engine.
+         bottomScrollOutcome.deferredResolveTask?.cancel()
+     }

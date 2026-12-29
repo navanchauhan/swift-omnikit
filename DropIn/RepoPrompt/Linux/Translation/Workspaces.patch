@@ -1,0 +1,73 @@
+diff --git a/Sources/RepoPrompt/Features/Workspaces/ViewModels/WorkspaceManagerViewModel.swift b/Sources/RepoPrompt/Features/Workspaces/ViewModels/WorkspaceManagerViewModel.swift
+index f81a97ec..1b74041f 100644
+--- a/Sources/RepoPrompt/Features/Workspaces/ViewModels/WorkspaceManagerViewModel.swift
++++ b/Sources/RepoPrompt/Features/Workspaces/ViewModels/WorkspaceManagerViewModel.swift
+@@ -10441,2 +10441,3 @@ class WorkspaceManagerViewModel: ObservableObject {
+     }
+ }
++import OSLog
+diff --git a/Sources/RepoPrompt/Features/Workspaces/Views/WorkspaceLandingView.swift b/Sources/RepoPrompt/Features/Workspaces/Views/WorkspaceLandingView.swift
+index 03dc69df..907a6592 100644
+--- a/Sources/RepoPrompt/Features/Workspaces/Views/WorkspaceLandingView.swift
++++ b/Sources/RepoPrompt/Features/Workspaces/Views/WorkspaceLandingView.swift
+@@ -34,5 +34,9 @@ struct WorkspaceLandingView: View {
+                 compactContent
+             case .expanded:
++                #if os(Linux)
++                linuxWorkspaceChooser
++                #else
+                 expandedContent
++                #endif
+             }
+         }
+@@ -46,4 +50,50 @@ struct WorkspaceLandingView: View {
+     }
+ 
++    #if os(Linux)
++    // Use a single scrollable column so recent projects stay reachable on small displays.
++    private var linuxWorkspaceChooser: some View {
++        ScrollView {
++            VStack(alignment: .leading, spacing: 20) {
++                Group { Text(effectiveGreetingText) }
++                    .font(.system(size: 28, weight: .bold))
++                Text("Open a project, select source files and copy the context for your coding assistant.")
++                    .foregroundColor(.secondary)
++                Button(action: onSelectFolder) {
++                    Label("Open Folder", systemImage: "folder.badge.plus")
++                }
++                .adwaitaStyle("suggested-action pill")
++
++                if !userWorkspaces.isEmpty {
++                    Divider()
++                    Text("Recent workspaces").font(.headline)
++                    ForEach(userWorkspaces.prefix(maxRecent)) { workspace in
++                        Button(action: { onOpenWorkspace(workspace) }) {
++                            HStack(spacing: 12) {
++                                Text(workspace.name)
++                                if let path = workspace.repoPaths.first {
++                                    Text(abbreviatePath(path)).foregroundColor(.secondary).lineLimit(1)
++                                }
++                            }
++                        }
++                        .adwaitaStyle("flat omni-choice omni-folder")
++                    }
++                    Toggle("Restore workspaces on launch", isOn: $windowStatesManager.autoRestoreWorkspacesEnabled)
++                }
++
++                Divider()
++                HStack(spacing: 12) {
++                    if let onSetupGuide {
++                        HelpLinkButton(title: "Setup Guide", icon: "sparkles", action: onSetupGuide)
++                    }
++                    helpLink(title: "Documentation", icon: "book", url: "https://repoprompt.com/docs")
++                    helpLink(title: "Discord", icon: "bubble.left.and.bubble.right", url: "https://discord.gg/NtbFDAJPGM")
++                    helpLink(title: "Changelog", icon: "list.bullet.rectangle", url: "https://repoprompt.com/docs#s=changelog")
++                }
++            }
++            .padding(32)
++        }
++    }
++    #endif
++
+     // MARK: - Compact Layout (unchanged)
+ 

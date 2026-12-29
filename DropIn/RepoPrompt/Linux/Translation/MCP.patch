@@ -1,0 +1,540 @@
+diff --git a/Sources/RepoPromptMCP/CommandRunner/MCPCommandParser.swift b/Sources/RepoPromptMCP/CommandRunner/MCPCommandParser.swift
+index d8986adb..8eb929bb 100644
+--- a/Sources/RepoPromptMCP/CommandRunner/MCPCommandParser.swift
++++ b/Sources/RepoPromptMCP/CommandRunner/MCPCommandParser.swift
+@@ -7,4 +7,5 @@
+ //
+ 
++import CoreFoundation
+ import Foundation
+ import MCP
+diff --git a/Sources/RepoPromptMCP/CommandRunner/OutputSink.swift b/Sources/RepoPromptMCP/CommandRunner/OutputSink.swift
+index 8e2e31e6..bf61e016 100644
+--- a/Sources/RepoPromptMCP/CommandRunner/OutputSink.swift
++++ b/Sources/RepoPromptMCP/CommandRunner/OutputSink.swift
+@@ -8,4 +8,16 @@
+ import Foundation
+ 
++#if canImport(Darwin) && !os(Linux)
++    import Darwin
++
++    private let systemStdout = Darwin.stdout
++    private let systemStderr = Darwin.stderr
++#elseif canImport(Glibc)
++    import Glibc
++
++    private let systemStdout = Glibc.stdout
++    private let systemStderr = Glibc.stderr
++#endif
++
+ /// Manages where command output goes - stdout or file redirect.
+ enum OutputSink {
+@@ -24,5 +36,5 @@ enum OutputSink {
+             } catch {
+                 // Fallback to stdout on write failure
+-                fputs("Error writing to \(path): \(error)\n", Darwin.stderr)
++                fputs("Error writing to \(path): \(error)\n", systemStderr!)
+                 print(text)
+             }
+@@ -35,5 +47,5 @@ enum OutputSink {
+         case .stdout:
+             print(text, terminator: "")
+-            fflush(Darwin.stdout)
++            fflush(systemStdout!)
+         case let .file(_, handle):
+             if let data = text.data(using: .utf8) {
+diff --git a/Sources/RepoPromptMCP/DirectHeadlessCapabilityBackends.swift b/Sources/RepoPromptMCP/DirectHeadlessCapabilityBackends.swift
+index f37207d5..f7f34ada 100644
+--- a/Sources/RepoPromptMCP/DirectHeadlessCapabilityBackends.swift
++++ b/Sources/RepoPromptMCP/DirectHeadlessCapabilityBackends.swift
+@@ -1,3 +1,6 @@
+ import Foundation
++#if os(Linux)
++import OmniFoundationExtras
++#endif
+ import MCP
+ import RepoPromptDomainRuntime
+@@ -67,5 +70,9 @@ actor DirectHeadlessFilesystemBackend: DomainFilesystemMutationBackend {
+         case "delete":
+             guard manager.fileExists(atPath: source.path) else { throw MCPError.invalidParams("path does not exist") }
++            #if os(Linux)
++            var resultingURL: URL?
++            #else
+             var resultingURL: NSURL?
++            #endif
+             try manager.trashItem(at: source, resultingItemURL: &resultingURL)
+         default:
+diff --git a/Sources/RepoPromptMCP/DirectHeadlessChildBridge.swift b/Sources/RepoPromptMCP/DirectHeadlessChildBridge.swift
+index f55712cd..9539a270 100644
+--- a/Sources/RepoPromptMCP/DirectHeadlessChildBridge.swift
++++ b/Sources/RepoPromptMCP/DirectHeadlessChildBridge.swift
+@@ -62,7 +62,7 @@ enum DirectHeadlessChildBridge {
+                     // EOF from the nested client's stdin only closes the request half. Keep the
+                     // response pump alive until the private endpoint reaches its terminal boundary.
+-                    Darwin.shutdown(fd, SHUT_WR)
++                    shutdownUnixSocket(fd, Int32(SHUT_WR))
+                 case .downstream:
+-                    Darwin.shutdown(fd, SHUT_RDWR)
++                    shutdownUnixSocket(fd, Int32(SHUT_RDWR))
+                     group.cancelAll()
+                     return
+@@ -93,10 +93,12 @@ enum DirectHeadlessChildBridge {
+ 
+     private static func connect(path: String) throws -> Int32 {
+-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = makeUnixStreamSocket()
+         guard fd >= 0 else { throw BridgeError.socket(errno: errno) }
++        #if !os(Linux)
+         var noSigPipe: Int32 = 1
+         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        #endif
+         var address = sockaddr_un()
+-        address.sun_family = sa_family_t(AF_UNIX)
++        address.sun_family = sa_family_t(Darwin.AF_UNIX)
+         let bytes = path.utf8CString
+         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+diff --git a/Sources/RepoPromptMCP/DirectHeadlessChildEndpoint.swift b/Sources/RepoPromptMCP/DirectHeadlessChildEndpoint.swift
+index be638168..62e47a76 100644
+--- a/Sources/RepoPromptMCP/DirectHeadlessChildEndpoint.swift
++++ b/Sources/RepoPromptMCP/DirectHeadlessChildEndpoint.swift
+@@ -66,10 +66,12 @@ actor DirectHeadlessChildEndpoint {
+         directoryIdentity = Self.identity(at: directory.path)
+ 
+-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = makeUnixStreamSocket()
+         guard fd >= 0 else { throw EndpointError.socket(errno: errno) }
++        #if !os(Linux)
+         var noSigPipe: Int32 = 1
+         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        #endif
+         var address = sockaddr_un()
+-        address.sun_family = sa_family_t(AF_UNIX)
++        address.sun_family = sa_family_t(Darwin.AF_UNIX)
+         let bytes = socketURL.path.utf8CString
+         guard bytes.count <= MemoryLayout.size(ofValue: address.sun_path) else {
+@@ -118,5 +120,5 @@ actor DirectHeadlessChildEndpoint {
+         listenFD = -1
+         if listener >= 0 {
+-            Darwin.shutdown(listener, SHUT_RDWR)
++            shutdownUnixSocket(listener, Int32(SHUT_RDWR))
+             Darwin.close(listener)
+         }
+@@ -127,5 +129,5 @@ actor DirectHeadlessChildEndpoint {
+         clientTasks.removeAll()
+         for client in clients {
+-            Darwin.shutdown(client.fd, SHUT_RDWR)
++            shutdownUnixSocket(client.fd, Int32(SHUT_RDWR))
+             client.task.cancel()
+         }
+@@ -170,6 +172,8 @@ actor DirectHeadlessChildEndpoint {
+                 return
+             }
++            #if !os(Linux)
+             var noSigPipe: Int32 = 1
+             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++            #endif
+             await endpoint.acceptClient(fd: clientFD, handler: handler)
+         }
+diff --git a/Sources/RepoPromptMCP/DirectHeadlessMCPService.swift b/Sources/RepoPromptMCP/DirectHeadlessMCPService.swift
+index 2f4b1281..cc5d7e5f 100644
+--- a/Sources/RepoPromptMCP/DirectHeadlessMCPService.swift
++++ b/Sources/RepoPromptMCP/DirectHeadlessMCPService.swift
+@@ -355,5 +355,5 @@ actor DirectHeadlessMCPService {
+         else {
+             logger.warning("Rejected private child launch token", metadata: ["result": "\(redemption)"])
+-            Darwin.shutdown(fd, SHUT_RDWR)
++            shutdownUnixSocket(fd, Int32(SHUT_RDWR))
+             return
+         }
+diff --git a/Sources/RepoPromptMCP/Interactive/InteractiveMCPClientSession.swift b/Sources/RepoPromptMCP/Interactive/InteractiveMCPClientSession.swift
+index 9bf72a06..97ff34b1 100644
+--- a/Sources/RepoPromptMCP/Interactive/InteractiveMCPClientSession.swift
++++ b/Sources/RepoPromptMCP/Interactive/InteractiveMCPClientSession.swift
+@@ -12,4 +12,20 @@ import MCP
+ import RepoPromptShared
+ 
++#if canImport(Darwin) && !os(Linux)
++    import Darwin
++
++    private let interactiveClose = Darwin.close
++    private let interactiveConnect = Darwin.connect
++    private let interactiveRead = Darwin.read
++    private let interactiveWrite = Darwin.write
++#elseif canImport(Glibc)
++    import Glibc
++
++    private let interactiveClose = Glibc.close
++    private let interactiveConnect = Glibc.connect
++    private let interactiveRead = Glibc.read
++    private let interactiveWrite = Glibc.write
++#endif
++
+ // MARK: - Progress Notification (CLI-side)
+ 
+@@ -1310,5 +1326,5 @@ actor InteractiveMCPClientSession {
+ 
+         // Create socket
+-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = makeUnixStreamSocket()
+         guard fd >= 0 else {
+             throw InteractiveSessionError.socketCreationFailed(errno: errno)
+@@ -1318,5 +1334,5 @@ actor InteractiveMCPClientSession {
+             if shouldCloseFD {
+                 POSIXDescriptorSupport.shutdownSocketReadWrite(fd)
+-                Darwin.close(fd)
++                interactiveClose(fd)
+             }
+         }
+@@ -1328,7 +1344,9 @@ actor InteractiveMCPClientSession {
+         }
+ 
+-        // Disable SIGPIPE
+-        var noSigPipe: Int32 = 1
+-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        #if canImport(Darwin) && !os(Linux)
++            // Disable SIGPIPE. Linux uses process-level SIGPIPE handling.
++            var noSigPipe: Int32 = 1
++            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        #endif
+ 
+         // Set up socket address
+@@ -1351,5 +1369,5 @@ actor InteractiveMCPClientSession {
+         let connectResult = withUnsafePointer(to: &addr) { addrPtr in
+             addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
+-                Darwin.connect(fd, sockaddrPtr, addrLen)
++                interactiveConnect(fd, sockaddrPtr, addrLen)
+             }
+         }
+@@ -1460,5 +1478,5 @@ actor InteractiveMCPClientSession {
+             }
+ 
+-            let bytesRead = Darwin.read(fd, readBuffer, 4096)
++            let bytesRead = interactiveRead(fd, readBuffer, 4096)
+             if bytesRead <= 0 {
+                 if bytesRead < 0, errno == EAGAIN || errno == EINTR { continue }
+diff --git a/Sources/RepoPromptMCP/MCPBackendSelection.swift b/Sources/RepoPromptMCP/MCPBackendSelection.swift
+index d170329a..51fe04be 100644
+--- a/Sources/RepoPromptMCP/MCPBackendSelection.swift
++++ b/Sources/RepoPromptMCP/MCPBackendSelection.swift
+@@ -44,5 +44,5 @@ enum MCPAppSocketAvailabilityProbe {
+         guard isUnixDomainSocket(at: path) else { return false }
+ 
+-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = makeUnixStreamSocket()
+         guard fd >= 0 else { return false }
+         defer { Darwin.close(fd) }
+@@ -60,5 +60,5 @@ enum MCPAppSocketAvailabilityProbe {
+ 
+         var address = sockaddr_un()
+-        address.sun_family = sa_family_t(AF_UNIX)
++        address.sun_family = sa_family_t(Darwin.AF_UNIX)
+         guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else {
+             return false
+@@ -96,7 +96,7 @@ enum MCPAppSocketAvailabilityProbe {
+         var socketError: Int32 = 0
+         var socketErrorLength = socklen_t(MemoryLayout<Int32>.size)
+-        guard getsockopt(
++        guard Darwin.getsockopt(
+             fd,
+-            SOL_SOCKET,
++            Darwin.SOL_SOCKET,
+             SO_ERROR,
+             &socketError,
+diff --git a/Sources/RepoPromptMCP/MCPStdioServerTransport.swift b/Sources/RepoPromptMCP/MCPStdioServerTransport.swift
+index 5ddc7570..6b5af103 100644
+--- a/Sources/RepoPromptMCP/MCPStdioServerTransport.swift
++++ b/Sources/RepoPromptMCP/MCPStdioServerTransport.swift
+@@ -63,4 +63,5 @@ actor MCPStdioServerTransport: Transport {
+         guard readTask == nil else { return }
+         signal(SIGPIPE, SIG_IGN)
++        #if !os(Linux)
+         var noSigPipe: Int32 = 1
+         guard setsockopt(
+@@ -73,4 +74,5 @@ actor MCPStdioServerTransport: Transport {
+             throw TerminalError.stdoutWrite(errno: errno, bytesWritten: 0, totalBytes: 0)
+         }
++        #endif
+         let flags = fcntl(stdoutFD, F_GETFL)
+         guard flags >= 0, fcntl(stdoutFD, F_SETFL, flags | O_NONBLOCK) == 0 else {
+diff --git a/Sources/RepoPromptMCP/Transports/BootstrapSocketMCPTransport.swift b/Sources/RepoPromptMCP/Transports/BootstrapSocketMCPTransport.swift
+index 034444fe..81c5fcf3 100644
+--- a/Sources/RepoPromptMCP/Transports/BootstrapSocketMCPTransport.swift
++++ b/Sources/RepoPromptMCP/Transports/BootstrapSocketMCPTransport.swift
+@@ -14,8 +14,14 @@ import RepoPromptShared
+ import SystemPackage
+ 
+-#if canImport(Darwin)
++#if canImport(Darwin) && !os(Linux)
+     import Darwin
++
++    private let systemClose = Darwin.close
++    private let systemWrite = Darwin.write
+ #elseif canImport(Glibc)
+     import Glibc
++
++    private let systemClose = Glibc.close
++    private let systemWrite = Glibc.write
+ #endif
+ 
+@@ -129,5 +135,5 @@ public actor BootstrapSocketMCPTransport: Transport {
+         } catch {
+             POSIXDescriptorSupport.shutdownSocketReadWrite(connectedFD)
+-            Darwin.close(connectedFD)
++            systemClose(connectedFD)
+             throw error
+         }
+@@ -166,7 +172,9 @@ public actor BootstrapSocketMCPTransport: Transport {
+             try Self.ensureNonBlocking(fd: socketFD)
+ 
+-            // Disable SIGPIPE on this socket
+-            var noSigPipe: Int32 = 1
+-            setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++            #if canImport(Darwin) && !os(Linux)
++                // Disable SIGPIPE on this socket. Linux uses process-level SIGPIPE handling.
++                var noSigPipe: Int32 = 1
++                setsockopt(socketFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++            #endif
+ 
+             try startReadSource(fd: socketFD)
+@@ -261,5 +269,5 @@ public actor BootstrapSocketMCPTransport: Transport {
+ 
+             let written = remaining.withUnsafeBytes { buffer in
+-                Darwin.write(socketFD, buffer.baseAddress!, buffer.count)
++                systemWrite(socketFD, buffer.baseAddress!, buffer.count)
+             }
+ 
+@@ -550,5 +558,5 @@ public actor BootstrapSocketMCPTransport: Transport {
+         socketClosed = true
+         POSIXDescriptorSupport.shutdownSocketReadWrite(socketFD)
+-        Darwin.close(socketFD)
++        systemClose(socketFD)
+         #if DEBUG
+             debugDescriptorCloseCount += 1
+diff --git a/Sources/RepoPromptMCP/main.swift b/Sources/RepoPromptMCP/main.swift
+index 511425a4..f41209cd 100644
+--- a/Sources/RepoPromptMCP/main.swift
++++ b/Sources/RepoPromptMCP/main.swift
+@@ -8,4 +8,39 @@ import ServiceLifecycle
+ import SystemPackage
+ 
++#if canImport(Darwin) && !os(Linux)
++    import Darwin
++
++    private let systemClose = Darwin.close
++    private let systemConnect = Darwin.connect
++    private let systemRead = Darwin.read
++    private let systemWrite = Darwin.write
++#elseif canImport(Glibc)
++    import Glibc
++
++    private let systemClose = Glibc.close
++    private let systemConnect = Glibc.connect
++    private let systemRead = Glibc.read
++    private let systemWrite = Glibc.write
++#endif
++
++func makeUnixStreamSocket() -> Int32 {
++    #if canImport(Darwin) && !os(Linux)
++        socket(AF_UNIX, SOCK_STREAM, 0)
++    #elseif canImport(Glibc)
++        socket(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0)
++    #else
++        -1
++    #endif
++}
++
++@discardableResult
++func shutdownUnixSocket(_ fd: Int32, _ how: Int32) -> Int32 {
++    #if os(Linux)
++    return Glibc.shutdown(fd, how)
++    #else
++    return Darwin.shutdown(fd, how)
++    #endif
++}
++
+ // MARK: - Version Constants
+ 
+@@ -179,4 +214,5 @@ enum CLIEventLogger {
+         let parentPID = getppid()
+         debugLog("detectClientName: parentPID=\(parentPID)")
++        #if canImport(Darwin) && !os(Linux)
+         var name = [CChar](repeating: 0, count: 1024)
+         var size = name.count
+@@ -201,4 +237,25 @@ enum CLIEventLogger {
+         debugLog("detectClientName: execPath='\(execPath)' result='\(result)'")
+         return result
++        #elseif canImport(Glibc)
++        let exePath = "/proc/\(parentPID)/exe"
++        if let resolved = try? FileManager.default.destinationOfSymbolicLink(atPath: exePath),
++           !resolved.isEmpty
++        {
++            let result = URL(fileURLWithPath: resolved).lastPathComponent
++            debugLog("detectClientName: proc exe='\(resolved)' result='\(result)'")
++            return result
++        }
++
++        if let comm = try? String(contentsOfFile: "/proc/\(parentPID)/comm", encoding: .utf8)
++            .trimmingCharacters(in: .whitespacesAndNewlines),
++            !comm.isEmpty
++        {
++            debugLog("detectClientName: proc comm='\(comm)'")
++            return comm
++        }
++        return nil
++        #else
++        return nil
++        #endif
+     }
+ 
+@@ -937,5 +994,5 @@ actor BootstrapSocketProxy {
+     private func connectToSocket() throws {
+         // Create socket
+-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
++        let fd = makeUnixStreamSocket()
+         guard fd >= 0 else {
+             throw SocketProxyError.socketCreationFailed(errno: errno)
+@@ -945,11 +1002,13 @@ actor BootstrapSocketProxy {
+             try POSIXDescriptorSupport.setCloseOnExec(fd)
+         } catch let error as POSIXDescriptorConfigurationError {
+-            Darwin.close(fd)
++            systemClose(fd)
+             throw SocketProxyError.descriptorConfigurationFailed(errno: error.errnoValue)
+         }
+ 
+-        // Disable SIGPIPE
+-        var noSigPipe: Int32 = 1
+-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        #if canImport(Darwin) && !os(Linux)
++            // Disable SIGPIPE. Linux uses process-level SIGPIPE handling.
++            var noSigPipe: Int32 = 1
++            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
++        #endif
+ 
+         // Set up socket address
+@@ -959,5 +1018,5 @@ actor BootstrapSocketProxy {
+         let path = socketURL.path
+         guard path.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else {
+-            Darwin.close(fd)
++            systemClose(fd)
+             throw SocketProxyError.pathTooLong
+         }
+@@ -973,5 +1032,5 @@ actor BootstrapSocketProxy {
+         let result = withUnsafePointer(to: &addr) { addrPtr in
+             addrPtr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPtr in
+-                Darwin.connect(fd, sockaddrPtr, addrLen)
++                systemConnect(fd, sockaddrPtr, addrLen)
+             }
+         }
+@@ -979,5 +1038,5 @@ actor BootstrapSocketProxy {
+         if result < 0 {
+             let err = errno
+-            Darwin.close(fd)
++            systemClose(fd)
+             if err == ECONNREFUSED {
+                 let socketPath = socketURL.path
+@@ -1003,5 +1062,5 @@ actor BootstrapSocketProxy {
+         if socketFD >= 0 {
+             POSIXDescriptorSupport.shutdownSocketReadWrite(socketFD)
+-            Darwin.close(socketFD)
++            systemClose(socketFD)
+             socketFD = -1
+         }
+@@ -1074,5 +1133,5 @@ actor BootstrapSocketProxy {
+             }
+ 
+-            let bytesRead = Darwin.read(socketFD, readBuffer, 4096)
++            let bytesRead = systemRead(socketFD, readBuffer, 4096)
+             if bytesRead <= 0 {
+                 if bytesRead < 0, errno == EAGAIN || errno == EINTR {
+@@ -1228,5 +1287,5 @@ extension BootstrapSocketProxy {
+             var byte: UInt8 = 0
+             let bytesRead = withUnsafeMutablePointer(to: &byte) { ptr in
+-                Darwin.read(socketFD, ptr, 1)
++                systemRead(socketFD, ptr, 1)
+             }
+             if bytesRead < 0 {
+@@ -1483,5 +1542,5 @@ extension BootstrapSocketProxy {
+ 
+             let bytesRead = buffer.withUnsafeMutableBufferPointer { ptr in
+-                Darwin.read(stdinFD, ptr.baseAddress!, ptr.count)
++                systemRead(stdinFD, ptr.baseAddress!, ptr.count)
+             }
+ 
+@@ -1780,5 +1839,5 @@ extension BootstrapSocketProxy {
+ 
+             let bytesRead = buffer.withUnsafeMutableBufferPointer { ptr in
+-                Darwin.read(socketFD, ptr.baseAddress!, ptr.count)
++                systemRead(socketFD, ptr.baseAddress!, ptr.count)
+             }
+ 
+@@ -1946,5 +2005,5 @@ extension BootstrapSocketProxy {
+             }
+             if Date() > deadline {
+-                shutdown(socketFD, SHUT_RDWR)
++                shutdown(socketFD, Int32(SHUT_RDWR))
+                 throw SocketProxyError.connectionTimeout
+             }
+@@ -1952,5 +2011,5 @@ extension BootstrapSocketProxy {
+             let written = data.withUnsafeBytes { buf in
+                 let ptr = buf.baseAddress!.advanced(by: totalWritten)
+-                return Darwin.write(socketFD, ptr, data.count - totalWritten)
++                return systemWrite(socketFD, ptr, data.count - totalWritten)
+             }
+ 
+@@ -1966,5 +2025,5 @@ extension BootstrapSocketProxy {
+                     let remainingMs = Int32(deadline.timeIntervalSinceNow * 1000)
+                     if remainingMs <= 0 {
+-                        shutdown(socketFD, SHUT_RDWR)
++                        shutdown(socketFD, Int32(SHUT_RDWR))
+                         throw SocketProxyError.connectionTimeout
+                     }
+@@ -2027,5 +2086,9 @@ actor MCPService: Service {
+     // Kill signal watcher state
+     private var killSignalFD: Int32 = -1
+-    private var killSignalSource: DispatchSourceFileSystemObject?
++    #if canImport(Darwin) && !os(Linux)
++        private var killSignalSource: DispatchSourceFileSystemObject?
++    #else
++        private var killSignalTask: Task<Void, Never>?
++    #endif
+     private var killSignalContinuation: CheckedContinuation<CLIKillSignal.SignalContent?, Never>?
+ 
+@@ -2050,4 +2113,5 @@ actor MCPService: Service {
+         try? fm.createDirectory(at: signalsDir, withIntermediateDirectories: true)
+ 
++        #if canImport(Darwin) && !os(Linux)
+         let fd = open(signalsDir.path, O_EVTONLY)
+         guard fd >= 0 else {
+@@ -2086,4 +2150,18 @@ actor MCPService: Service {
+         source.resume()
+         log.debug("Kill signal watcher set up for session \(sessionToken.prefix(8))...")
++        #else
++        killSignalTask = Task.detached(priority: .utility) { [weak self, sessionToken] in
++            while !Task.isCancelled {
++                if let signal = CLIKillSignal.readKillSignal(forSessionToken: sessionToken) {
++                    Task { [weak self] in
++                        await self?.handleKillSignal(signal)
++                    }
++                    return
++                }
++                try? await Task.sleep(nanoseconds: 200_000_000)
++            }
++        }
++        log.debug("Polling kill signal watcher set up for session \(sessionToken.prefix(8))...")
++        #endif
+     }
+ 
+@@ -2135,8 +2213,13 @@ actor MCPService: Service {
+ 
+     private func teardownKillSignalWatcher() {
++        #if canImport(Darwin) && !os(Linux)
+         let source = killSignalSource
+         killSignalSource = nil
+         killSignalFD = -1
+         source?.cancel()
++        #else
++        killSignalTask?.cancel()
++        killSignalTask = nil
++        #endif
+         killSignalContinuation = nil
+     }

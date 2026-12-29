@@ -419,3 +419,101 @@ For a clean app validation run:
     ```
 
 For WebKit-heavy flows, a small number of WebKit helper processes is normal after opening pages. Hundreds of `WebKitWebProcess` children indicates a lifecycle leak.
+
+## RepoPrompt CE and iGopherBrowser
+
+The Linux ports use the local OmniKit checkout. Place RepoPrompt CE at
+`../repoprompt-ce` and iGopherBrowser at `../../Personal/iGopherBrowser`
+relative to OmniKit so their Swift package dependencies resolve. With Swift
+6.3.3, GTK 4, libadwaita and WebKitGTK 6 installed, run either command from
+the OmniKit root in a Linux desktop session.
+
+```bash
+scripts/run-linux-app.sh repoprompt
+scripts/run-linux-app.sh igopher
+```
+
+The launcher builds missing executables. Set `OMNIKIT_REBUILD=1` to compile
+local changes. To build the optional MCP executable, run
+`swift build --product repoprompt-mcp` from the RepoPrompt CE checkout.
+
+### Repeatable checks
+
+- In RepoPrompt CE, open `Sources/OmniVFS` and switch from Agent to IDE. Select `PathUtils.swift`, filter for
+  `Types`, select `Types.swift`, then clear the filter. Check that both files stay
+  selected. Enter instructions, preview the prompt and copy it. Paste into a
+  text editor and check the file tree, both complete files and the instructions.
+  Reopen the workspace and check that the instructions and selection persist.
+- In Agent mode, select Review, type a draft, open folder actions and close
+  them. Check that the workflow and draft survive. This check requires no
+  provider account.
+- Run `python3 scripts/gopher_ui_fixture.py --port 7071` in a separate terminal.
+  In iGopherBrowser, open `gopher://127.0.0.1:7071/`, visit a document, bookmark
+  it and navigate through history. Go back, open search, type `swift` and press
+  Return. Open the result and confirm that the text begins with `Swift on Linux`.
+  Reopen the browser and check the bookmark. Stop the fixture with Ctrl+C.
+
+For a local transcript rendering check, run a debug build of RepoPrompt CE
+with `-RP_AGENT_CHAT_STRESS` and `RP_AGENT_STRESS_SCENARIO=mixedToolLoop`
+in an isolated test profile. This replays sample agent messages and tool
+results without a provider. Check that diffs render, new messages appear
+while idle, and the window closes cleanly during streaming.
+
+### Testing a live local provider
+
+The Linux settings sheet supports OpenCode through ACP. Use a separate test
+profile, start a loopback model server, and configure OpenCode there. The
+validation setup used OpenCode 1.4.17, llama.cpp and Qwen2.5-Coder 0.5B
+Instruct with a 16K context. The server listened on 127.0.0.1 port 18087
+and advertised the alias `qwen-coder`. The profile's OpenCode configuration
+was restricted to that provider and denied tool calls.
+
+```json
+{
+    "$schema": "https://opencode.ai/config.json",
+    "enabled_providers": [
+        "local"
+    ],
+    "model": "local/qwen-coder",
+    "small_model": "local/qwen-coder",
+    "permission": "deny",
+    "autoupdate": false,
+    "provider": {
+        "local": {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Local CPU",
+            "options": {
+                "baseURL": "http://127.0.0.1:18087/v1",
+                "apiKey": "local"
+            },
+            "models": {
+                "qwen-coder": {
+                    "name": "Qwen Coder",
+                    "limit": {
+                        "context": 16384,
+                        "output": 256
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+Use the matching `@opencode-ai/plugin@1.4.17` in both of the isolated
+profile's OpenCode directories (`~/.config/opencode` and `~/.opencode`).
+When switching versions, check for incomplete dependency installs. In the
+test profile, running `npm install --ignore-scripts --save-exact @opencode-ai/plugin@1.4.17`
+in each clean directory resolved a stall during ACP startup. Keep the Swift
+runtime library path available to the MCP subprocess.
+
+Confirm that `opencode models` lists only `local/qwen-coder`. In a test
+workspace open **Connect providers**, expand **OpenCode CLI**, and choose
+**Connect**. Confirm the discovered model and check the name in the composer
+before sending a question. Compare the question and reply to the transcript
+after reopening the workspace. The transcript stress scenario is a separate
+rendering test.
+
+For Codex, set `REPOPROMPT_CODEX_EXECUTABLE` to an absolute path to a
+compatible Linux executable. RepoPrompt CE maintains its own sign-in state.
+Signing in to the terminal CLI alone does not sign you in to RepoPrompt CE.

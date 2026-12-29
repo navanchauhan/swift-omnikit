@@ -1,0 +1,49 @@
+diff --git a/Sources/RepoPrompt/Features/CodeMap/CodeMapArtifactRuntime.swift b/Sources/RepoPrompt/Features/CodeMap/CodeMapArtifactRuntime.swift
+index 4b860a06..6f1c4d3c 100644
+--- a/Sources/RepoPrompt/Features/CodeMap/CodeMapArtifactRuntime.swift
++++ b/Sources/RepoPrompt/Features/CodeMap/CodeMapArtifactRuntime.swift
+@@ -237,4 +237,28 @@ enum CodeMapRepositoryNamespaceSaltStore {
+ 
+         hooks.beforePublish()
++        #if os(Linux)
++        // Linux has no renameatx_np(RENAME_EXCL). A same-directory hard-link
++        // is an atomic, exclusive publish for this private regular-file salt;
++        // remove the temporary name only after the link decision succeeds.
++        let publishResult = linkat(
++            rootDescriptor,
++            temporaryName,
++            rootDescriptor,
++            fileName,
++            0
++        )
++        var publishedData = generated
++        if publishResult != 0 {
++            let publishError = errno
++            guard publishError == EEXIST else { throw ioError("publish", code: publishError) }
++            guard let winner = try read(parentDescriptor: rootDescriptor, name: fileName) else {
++                throw ioError("publish", code: publishError)
++            }
++            publishedData = winner
++        }
++        guard unlinkat(rootDescriptor, temporaryName, 0) == 0 || errno == ENOENT else {
++            throw ioError("publish-temp-cleanup")
++        }
++        #else
+         let renameResult = renameatx_np(
+             rootDescriptor,
+@@ -258,4 +282,5 @@ enum CodeMapRepositoryNamespaceSaltStore {
+             return winner
+         }
++        #endif
+         try synchronize(
+             rootDescriptor,
+@@ -264,5 +289,9 @@ enum CodeMapRepositoryNamespaceSaltStore {
+             hooks: hooks
+         )
++        #if os(Linux)
++        return publishedData
++        #else
+         return generated
++        #endif
+     }
+ 

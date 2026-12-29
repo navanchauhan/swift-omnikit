@@ -1,0 +1,1682 @@
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/AgentPermissionSettingsComponents.swift b/Sources/RepoPrompt/Features/Settings/Views/AgentPermissionSettingsComponents.swift
+index 4a5baf7d..dd29c71d 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/AgentPermissionSettingsComponents.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/AgentPermissionSettingsComponents.swift
+@@ -290,4 +290,5 @@ struct AgentPermissionCapabilityRow<Trailing: View, Expansion: View>: View {
+     @ViewBuilder let expansion: () -> Expansion
+ 
++    @MainActor
+     init(
+         summary: AgentPermissionCapabilitySummary,
+@@ -295,6 +296,6 @@ struct AgentPermissionCapabilityRow<Trailing: View, Expansion: View>: View {
+         isExpanded: Bool = false,
+         onToggleExpansion: (() -> Void)? = nil,
+-        @ViewBuilder trailingContent: @escaping () -> Trailing = { EmptyView() },
+-        @ViewBuilder expansion: @escaping () -> Expansion = { EmptyView() }
++        @ViewBuilder trailingContent: @escaping () -> Trailing,
++        @ViewBuilder expansion: @escaping () -> Expansion
+     ) {
+         self.summary = summary
+@@ -417,4 +418,43 @@ struct AgentPermissionCapabilityRow<Trailing: View, Expansion: View>: View {
+ }
+ 
++extension AgentPermissionCapabilityRow where Trailing == EmptyView, Expansion == EmptyView {
++    @MainActor
++    init(
++        summary: AgentPermissionCapabilitySummary,
++        canExpand: Bool = false,
++        isExpanded: Bool = false,
++        onToggleExpansion: (() -> Void)? = nil
++    ) {
++        self.init(
++            summary: summary,
++            canExpand: canExpand,
++            isExpanded: isExpanded,
++            onToggleExpansion: onToggleExpansion,
++            trailingContent: { EmptyView() },
++            expansion: { EmptyView() }
++        )
++    }
++}
++
++extension AgentPermissionCapabilityRow where Trailing == EmptyView {
++    @MainActor
++    init(
++        summary: AgentPermissionCapabilitySummary,
++        canExpand: Bool = false,
++        isExpanded: Bool = false,
++        onToggleExpansion: (() -> Void)? = nil,
++        @ViewBuilder expansion: @escaping () -> Expansion
++    ) {
++        self.init(
++            summary: summary,
++            canExpand: canExpand,
++            isExpanded: isExpanded,
++            onToggleExpansion: onToggleExpansion,
++            trailingContent: { EmptyView() },
++            expansion: expansion
++        )
++    }
++}
++
+ /// Compact labelled capability line used inside `AgentPermissionCapabilityRow`.
+ struct AgentPermissionCapabilityChip: View {
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/AgentProviderPermissionControlsComponents.swift b/Sources/RepoPrompt/Features/Settings/Views/AgentProviderPermissionControlsComponents.swift
+index 62f20206..11a9439d 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/AgentProviderPermissionControlsComponents.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/AgentProviderPermissionControlsComponents.swift
+@@ -49,4 +49,10 @@ struct AgentProviderPermissionLevelSection: View {
+                 )
+ 
++                #if os(Linux)
++                Picker("Permissions", selection: pickerBinding, options: binding.options.map { ($0.id, $0.title) })
++                    .pickerStyle(.menu)
++                    .labelsHidden()
++                    .disabled(binding.externallyManagedReason != nil)
++                #else
+                 Picker("", selection: pickerBinding) {
+                     ForEach(binding.options) { option in
+@@ -63,4 +69,5 @@ struct AgentProviderPermissionLevelSection: View {
+                 .frame(idealWidth: 320, maxWidth: 420, alignment: .leading)
+ 
++                #endif
+                 if let detail = selected.detailText,
+                    !detail.isEmpty
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/CLIProvidersSettingsView.swift b/Sources/RepoPrompt/Features/Settings/Views/CLIProvidersSettingsView.swift
+index caf1b41b..42d615cd 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/CLIProvidersSettingsView.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/CLIProvidersSettingsView.swift
+@@ -240,4 +240,21 @@ struct CLIProvidersSettingsView: View {
+     ) -> some View {
+         VStack(alignment: .leading, spacing: 0) {
++            #if os(Linux)
++            HStack(spacing: 6) {
++                Button {
++                    isExpanded.wrappedValue.toggle()
++                } label: {
++                    HStack {
++                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
++                        Text(title)
++                    }
++                }
++                .adwaitaStyle("flat omni-provider")
++                Spacer()
++                Text(isConnected ? connectedLabel : disconnectedLabel).adwaitaStyle(isConnected ? "success" : "omni-muted")
++                Button { openURL(infoURL) } label: { Image(systemName: "info.circle") }
++                    .adwaitaStyle("flat circular").help("Provider documentation")
++            }
++            #else
+             // Collapsed header — always visible
+             HStack(spacing: 10) {
+@@ -279,4 +296,5 @@ struct CLIProvidersSettingsView: View {
+             }
+ 
++            #endif
+             // Expanded detail
+             if isExpanded.wrappedValue {
+@@ -525,5 +543,10 @@ struct CLIProvidersSettingsView: View {
+         return VStack(alignment: .leading, spacing: 10) {
+             HStack(alignment: .center, spacing: 8) {
+-                Image(systemName: "arrow.turn.down.right")
++                #if os(Linux)
++                let backendIcon = "server.rack"
++                #else
++                let backendIcon = "arrow.turn.down.right"
++                #endif
++                Image(systemName: backendIcon)
+                     .font(.system(size: 11, weight: .semibold))
+                     .foregroundColor(.secondary)
+@@ -554,4 +577,5 @@ struct CLIProvidersSettingsView: View {
+                 .fill(Color.secondary.opacity(0.05))
+         )
++        #if !os(Linux)
+         .overlay(alignment: .leading) {
+             // Left accent bar signals that these cards are a sub-group dependent on
+@@ -562,4 +586,5 @@ struct CLIProvidersSettingsView: View {
+                 .padding(.vertical, 10)
+         }
++        #endif
+         .padding(.top, 2)
+     }
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/ChatPresetsSettingsView.swift b/Sources/RepoPrompt/Features/Settings/Views/ChatPresetsSettingsView.swift
+index 8770af2c..d3473cdf 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/ChatPresetsSettingsView.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/ChatPresetsSettingsView.swift
+@@ -686,328 +686,346 @@ private struct ChatPresetEditView: View {
+     var body: some View {
+         VStack(spacing: 12) {
+-            HStack {
+-                Text(titleText)
+-                    .font(fontPreset.titleFont)
+-                Spacer()
+-
+-                if editMode == .builtInOverrides {
+-                    Button("Reset All") {
+-                        resetAllOverrides()
+-                    }
+-                    .buttonStyle(CustomButtonStyle())
+-                    .foregroundColor(.orange)
++            editorHeader
++            Divider()
++            overrideInfoBanner
+ 
+-                    Button("Duplicate") {
+-                        duplicateBuiltIn()
+-                    }
+-                    .buttonStyle(CustomButtonStyle())
++            ScrollView {
++                VStack(alignment: .leading, spacing: 16) {
++                    overviewSection
++                    chatModeSection
++                    projectStructureSection
++                    codeMapsSection
++                    gitDiffSection
++                    storedPromptsSection
++                    modelSection
+                 }
++                .padding(.horizontal)
++                .padding(.bottom, 8)
+             }
+-            .padding(.horizontal)
+-            .padding(.top)
+ 
+             Divider()
++            editorFooter
++        }
++        .frame(width: 560 * fontPreset.scaleFactor, height: 700 * fontPreset.scaleFactor)
++        .onAppear(perform: preload)
++    }
++
++    private var editorHeader: some View {
++        HStack {
++            Text(titleText)
++                .font(fontPreset.titleFont)
++            Spacer()
+ 
+-            // Info banner for override mode
+             if editMode == .builtInOverrides {
+-                HStack {
+-                    Image(systemName: "info.circle.fill")
+-                        .foregroundColor(.blue)
+-                    Text("You are customizing a built-in preset. Your changes will be saved as personal overrides.")
+-                        .font(.caption)
+-                        .foregroundColor(.secondary)
+-                    Spacer()
++                Button("Reset All") {
++                    resetAllOverrides()
+                 }
+-                .padding(.horizontal)
+-                .padding(.vertical, 8)
+-                .background(Color.blue.opacity(0.1))
+-                .cornerRadius(8)
+-                .padding(.horizontal)
++                .buttonStyle(CustomButtonStyle())
++                .foregroundColor(.orange)
++
++                Button("Duplicate") {
++                    duplicateBuiltIn()
++                }
++                .buttonStyle(CustomButtonStyle())
+             }
++        }
++        .padding(.horizontal)
++        .padding(.top)
++    }
+ 
+-            ScrollView {
+-                VStack(alignment: .leading, spacing: 16) {
+-                    // Overview
+-                    section(title: "Overview") {
+-                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+-                            GridRow {
+-                                Text("Name")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                if isOverviewDisabled || isReadOnly {
+-                                    ReadOnlyInputBox(
+-                                        text: name,
+-                                        placeholder: "Preset Name"
+-                                    )
+-                                } else {
+-                                    TextField("Preset Name", text: $name)
+-                                        .textFieldStyle(.roundedBorder)
+-                                }
+-                            }
+-                            GridRow {
+-                                Text("Icon")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                HStack {
+-                                    // Icon display
+-                                    Text(icon.isEmpty ? "💬" : icon)
+-                                        .font(.system(size: 24))
+-                                        .frame(width: 40, height: 40)
+-                                        .background(Color(NSColor.controlBackgroundColor))
+-                                        .cornerRadius(8)
+-                                        .overlay(
+-                                            RoundedRectangle(cornerRadius: 8)
+-                                                .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+-                                        )
+-
+-                                    // Hidden text field for emoji input
+-                                    TextField("", text: $icon)
+-                                        .frame(width: 1, height: 1)
+-                                        .opacity(0)
+-                                        .focused($iconFieldFocused)
+-                                        .disabled(isOverviewDisabled || isReadOnly)
+-
+-                                    if !(isOverviewDisabled || isReadOnly) {
+-                                        Button("Choose Emoji") {
+-                                            icon = "" // Clear field
+-                                            iconFieldFocused = true
+-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+-                                                NSApp.orderFrontCharacterPalette(nil)
+-                                            }
+-                                        }
+-                                        .buttonStyle(CustomButtonStyle())
+-                                        .controlSize(.small)
+-                                    }
+-
+-                                    Spacer()
+-                                }
+-                            }
+-                            GridRow {
+-                                Text("Description")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                if isOverviewDisabled || isReadOnly {
+-                                    ReadOnlyInputBox(
+-                                        text: descriptionText,
+-                                        placeholder: "Optional description",
+-                                        minHeight: 56,
+-                                        multiline: true
+-                                    )
+-                                } else {
+-                                    TextField("Optional description", text: $descriptionText, axis: .vertical)
+-                                        .lineLimit(2 ... 4)
+-                                        .textFieldStyle(.roundedBorder)
+-                                }
+-                            }
+-                        }
+-                    }
++    @ViewBuilder
++    private var overrideInfoBanner: some View {
++        if editMode == .builtInOverrides {
++            HStack {
++                Image(systemName: "info.circle.fill")
++                    .foregroundColor(.blue)
++                Text("You are customizing a built-in preset. Your changes will be saved as personal overrides.")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++                Spacer()
++            }
++            .padding(.horizontal)
++            .padding(.vertical, 8)
++            .background(Color.blue.opacity(0.1))
++            .cornerRadius(8)
++            .padding(.horizontal)
++        }
++    }
+ 
+-                    // Chat Mode
+-                    section(title: "Chat Mode") {
+-                        Picker("Mode", selection: $mode) {
+-                            Text("Chat").tag(ChatPresetMode.chat)
+-                            Text("Plan").tag(ChatPresetMode.plan)
+-                            Text("Review").tag(ChatPresetMode.review)
+-                        }
+-                        .pickerStyle(.segmented)
+-                        .disabled(isOverviewDisabled || isReadOnly)
++    private var editorFooter: some View {
++        HStack {
++            Button("Cancel") { dismiss() }
++                .buttonStyle(CustomButtonStyle())
++                .keyboardShortcut(.escape, modifiers: [])
+ 
+-                        Text(mode.description)
+-                            .font(.caption)
+-                            .foregroundColor(.secondary)
+-                    }
++            Spacer()
+ 
+-                    // Project Structure
+-                    section(title: "Project Structure") {
+-                        Picker("Mode", selection: $fileTreeMode) {
+-                            ForEach(FileTreeOption.allCases) { option in
+-                                Text(option.rawValue).tag(option)
+-                            }
+-                        }
+-                        .pickerStyle(.segmented)
+-                        .disabled(isReadOnly)
++            if isReadOnly {
++                Button("Close") { dismiss() }
++                    .buttonStyle(CustomButtonStyle())
++            } else {
++                Button("Save") {
++                    save()
++                    dismiss()
++                }
++                .buttonStyle(CustomButtonStyle())
++                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
++            }
++        }
++        .padding()
++    }
+ 
+-                        VStack(alignment: .leading, spacing: 6) {
+-                            Text(fileTreeMode.caption)
+-                                .font(.caption)
+-                                .foregroundColor(.secondary)
+-                            Text("Adds an ASCII project structure map so chat can understand organization and file locations.")
+-                                .font(.caption)
+-                                .foregroundColor(.secondary)
+-                        }
++    private var overviewSection: some View {
++        section(title: "Overview") {
++            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
++                GridRow {
++                    Text("Name")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                    if isOverviewDisabled || isReadOnly {
++                        ReadOnlyInputBox(text: name, placeholder: "Preset Name")
++                    } else {
++                        TextField("Preset Name", text: $name)
++                            .textFieldStyle(.roundedBorder)
+                     }
+-
+-                    // Code Maps
+-                    section(title: "Code Maps") {
+-                        Picker("Usage", selection: $codeMapUsage) {
+-                            ForEach(CodeMapUsage.allCases, id: \.self) { usage in
+-                                Text(usage.rawValue.capitalized).tag(usage)
++                }
++                GridRow {
++                    Text("Icon")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                    HStack {
++                        Text(icon.isEmpty ? "💬" : icon)
++                            .font(.system(size: 24))
++                            .frame(width: 40, height: 40)
++                            .background(Color(NSColor.controlBackgroundColor))
++                            .cornerRadius(8)
++                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.3), lineWidth: 1))
++
++                        TextField("", text: $icon)
++                            .frame(width: 1, height: 1)
++                            .opacity(0)
++                            .focused($iconFieldFocused)
++                            .disabled(isOverviewDisabled || isReadOnly)
++
++                        if !(isOverviewDisabled || isReadOnly) {
++                            Button("Choose Emoji") {
++                                icon = ""
++                                iconFieldFocused = true
++                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
++                                    NSApp.orderFrontCharacterPalette(nil)
++                                }
+                             }
++                            .buttonStyle(CustomButtonStyle())
++                            .controlSize(.small)
+                         }
+-                        .pickerStyle(.segmented)
+-                        .disabled(isReadOnly)
+ 
+-                        Text(codeMapUsage.caption)
+-                            .font(.caption)
+-                            .foregroundColor(.secondary)
++                        Spacer()
++                    }
++                }
++                GridRow {
++                    Text("Description")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                    if isOverviewDisabled || isReadOnly {
++                        ReadOnlyInputBox(
++                            text: descriptionText,
++                            placeholder: "Optional description",
++                            minHeight: 56,
++                            multiline: true
++                        )
++                    } else {
++                        TextField("Optional description", text: $descriptionText, axis: .vertical)
++                            .lineLimit(2 ... 4)
++                            .textFieldStyle(.roundedBorder)
+                     }
++                }
++            }
++        }
++    }
+ 
+-                    // Git
+-                    section(title: "Git Diff") {
+-                        Picker("Include", selection: $gitInclusion) {
+-                            Text("None").tag(GitInclusion.none)
+-                            Text("Selected").tag(GitInclusion.selected)
+-                            Text("Complete").tag(GitInclusion.complete)
+-                        }
+-                        .pickerStyle(.segmented)
+-                        .disabled(isReadOnly)
++    private var chatModeSection: some View {
++        section(title: "Chat Mode") {
++            Picker("Mode", selection: $mode) {
++                Text("Chat").tag(ChatPresetMode.chat)
++                Text("Plan").tag(ChatPresetMode.plan)
++                Text("Review").tag(ChatPresetMode.review)
++            }
++            .pickerStyle(.segmented)
++            .disabled(isOverviewDisabled || isReadOnly)
+ 
+-                        Text("Include diffs from your working changes. \"Selected\" includes only checked files, \"Complete\" includes all changes.")
+-                            .font(.caption)
+-                            .foregroundColor(.secondary)
+-                    }
++            Text(mode.description)
++                .font(.caption)
++                .foregroundColor(.secondary)
++        }
++    }
+ 
+-                    // Stored Prompts
+-                    section(title: "Stored Prompts") {
+-                        VStack(alignment: .leading, spacing: 10) {
+-                            // Description text at the top
+-                            Text("Meta-instructions to include with this preset (e.g., [Architect], [Review]).")
+-                                .font(.caption)
+-                                .foregroundColor(.secondary)
++    private var projectStructureSection: some View {
++        section(title: "Project Structure") {
++            Picker("Mode", selection: $fileTreeMode) {
++                ForEach(FileTreeOption.allCases) { option in
++                    Text(option.rawValue).tag(option)
++                }
++            }
++            .pickerStyle(.segmented)
++            .disabled(isReadOnly)
++
++            VStack(alignment: .leading, spacing: 6) {
++                Text(fileTreeMode.caption)
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++                Text("Adds an ASCII project structure map so chat can understand organization and file locations.")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++            }
++        }
++    }
+ 
+-                            // Selected prompts as tags or empty state
+-                            if !selectedStoredPromptIDs.isEmpty {
+-                                let selectedPrompts = promptViewModel.storedPrompts.filter { selectedStoredPromptIDs.contains($0.id) }
+-                                let maxVisible = 3
+-                                HStack(spacing: 6) {
+-                                    ForEach(selectedPrompts.prefix(maxVisible)) { prompt in
+-                                        StoredPromptChip(
+-                                            prompt: prompt,
+-                                            onRemove: {
+-                                                guard !isReadOnly else { return }
+-                                                selectedStoredPromptIDs.remove(prompt.id)
+-                                            },
+-                                            isReadOnly: isReadOnly
+-                                        )
+-                                    }
+-                                    if selectedPrompts.count > maxVisible {
+-                                        Text("+ \(selectedPrompts.count - maxVisible) more")
+-                                            .font(.caption)
+-                                            .foregroundColor(.secondary)
+-                                    }
+-                                }
+-                            } else {
+-                                Text("No prompts selected")
+-                                    .font(.caption)
+-                                    .foregroundColor(Color.secondary.opacity(0.6))
+-                                    .italic()
+-                            }
++    private var codeMapsSection: some View {
++        section(title: "Code Maps") {
++            Picker("Usage", selection: $codeMapUsage) {
++                ForEach(CodeMapUsage.allCases, id: \.self) { usage in
++                    Text(usage.rawValue.capitalized).tag(usage)
++                }
++            }
++            .pickerStyle(.segmented)
++            .disabled(isReadOnly)
+ 
+-                            // Add button
+-                            if !isReadOnly {
+-                                Menu {
+-                                    ForEach(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }) { prompt in
+-                                        Button(action: {
+-                                            selectedStoredPromptIDs.insert(prompt.id)
+-                                        }) {
+-                                            Text(prompt.title)
+-                                        }
+-                                    }
+-                                } label: {
+-                                    HStack(spacing: 4) {
+-                                        Image(systemName: "plus")
+-                                        Text("Add Prompt")
+-                                    }
+-                                    .font(.caption)
+-                                }
+-                                .menuStyle(BorderlessButtonMenuStyle())
+-                                .menuIndicator(.hidden)
+-                                .disabled(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }.isEmpty)
+-                            }
+-                        }
+-                    }
++            Text(codeMapUsage.caption)
++                .font(.caption)
++                .foregroundColor(.secondary)
++        }
++    }
+ 
+-                    // Model Selection
+-                    section(title: "Model") {
+-                        VStack(alignment: .leading, spacing: 8) {
+-                            HStack {
+-                                Text("Required Model:")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-
+-                                if modelPresetName != nil {
+-                                    // Use AIModelDropdown when a model is selected
+-                                    AIModelDropdown(
+-                                        promptViewModel: promptViewModel,
+-                                        showSettingsPopover: .constant(false),
+-                                        useBorderlessStyle: false,
+-                                        destination: .binding(
+-                                            Binding(
+-                                                get: { modelPresetName ?? promptViewModel.preferredModel },
+-                                                set: { modelPresetName = $0 }
+-                                            ),
+-                                            id: "chatPresetRequiredModel"
+-                                        )
+-                                    )
+-
+-                                    Button("Clear") {
+-                                        modelPresetName = nil
+-                                    }
+-                                    .buttonStyle(CustomButtonStyle())
+-                                    .controlSize(.small)
+-                                } else {
+-                                    // Show button to select a model
+-                                    Button("Use current model") {
+-                                        // This is the default - no model override
+-                                    }
+-                                    .buttonStyle(.plain)
+-                                    .foregroundColor(.secondary)
+-
+-                                    Button("Select Model") {
+-                                        modelPresetName = promptViewModel.preferredModel
+-                                    }
+-                                    .buttonStyle(CustomButtonStyle())
+-                                    .controlSize(.small)
+-                                }
++    private var gitDiffSection: some View {
++        section(title: "Git Diff") {
++            Picker("Include", selection: $gitInclusion) {
++                Text("None").tag(GitInclusion.none)
++                Text("Selected").tag(GitInclusion.selected)
++                Text("Complete").tag(GitInclusion.complete)
++            }
++            .pickerStyle(.segmented)
++            .disabled(isReadOnly)
+ 
+-                                Spacer()
+-                            }
+-                            .disabled(isReadOnly)
++            Text("Include diffs from your working changes. \"Selected\" includes only checked files, \"Complete\" includes all changes.")
++                .font(.caption)
++                .foregroundColor(.secondary)
++        }
++    }
+ 
+-                            Text("When set, this model will be used for this preset unless MCP explicitly provides a model.")
+-                                .font(.caption)
+-                                .foregroundColor(.secondary)
+-                        }
++    private var storedPromptsSection: some View {
++        section(title: "Stored Prompts") {
++            VStack(alignment: .leading, spacing: 10) {
++                Text("Meta-instructions to include with this preset (e.g., [Architect], [Review]).")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++
++                selectedStoredPromptsView
++                addStoredPromptMenu
++            }
++        }
++    }
++
++    @ViewBuilder
++    private var selectedStoredPromptsView: some View {
++        if !selectedStoredPromptIDs.isEmpty {
++            let selectedPrompts = promptViewModel.storedPrompts.filter { selectedStoredPromptIDs.contains($0.id) }
++            let maxVisible = 3
++            HStack(spacing: 6) {
++                ForEach(selectedPrompts.prefix(maxVisible)) { prompt in
++                    StoredPromptChip(
++                        prompt: prompt,
++                        onRemove: {
++                            guard !isReadOnly else { return }
++                            selectedStoredPromptIDs.remove(prompt.id)
++                        },
++                        isReadOnly: isReadOnly
++                    )
++                }
++                if selectedPrompts.count > maxVisible {
++                    Text("+ \(selectedPrompts.count - maxVisible) more")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                }
++            }
++        } else {
++            Text("No prompts selected")
++                .font(.caption)
++                .foregroundColor(Color.secondary.opacity(0.6))
++                .italic()
++        }
++    }
++
++    @ViewBuilder
++    private var addStoredPromptMenu: some View {
++        if !isReadOnly {
++            Menu {
++                ForEach(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }) { prompt in
++                    Button(action: {
++                        selectedStoredPromptIDs.insert(prompt.id)
++                    }) {
++                        Text(prompt.title)
+                     }
+                 }
+-                .padding(.horizontal)
+-                .padding(.bottom, 8)
++            } label: {
++                HStack(spacing: 4) {
++                    Image(systemName: "plus")
++                    Text("Add Prompt")
++                }
++                .font(.caption)
+             }
++            .menuStyle(BorderlessButtonMenuStyle())
++            .menuIndicator(.hidden)
++            .disabled(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }.isEmpty)
++        }
++    }
+ 
+-            Divider()
++    private var modelSection: some View {
++        section(title: "Model") {
++            VStack(alignment: .leading, spacing: 8) {
++                HStack {
++                    Text("Required Model:")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
+ 
+-            HStack {
+-                Button("Cancel") { dismiss() }
+-                    .buttonStyle(CustomButtonStyle())
+-                    .keyboardShortcut(.escape, modifiers: [])
++                    if modelPresetName != nil {
++                        AIModelDropdown(
++                            promptViewModel: promptViewModel,
++                            showSettingsPopover: .constant(false),
++                            useBorderlessStyle: false,
++                            destination: .binding(
++                                Binding(
++                                    get: { modelPresetName ?? promptViewModel.preferredModel },
++                                    set: { modelPresetName = $0 }
++                                ),
++                                id: "chatPresetRequiredModel"
++                            )
++                        )
+ 
+-                Spacer()
++                        Button("Clear") {
++                            modelPresetName = nil
++                        }
++                        .buttonStyle(CustomButtonStyle())
++                        .controlSize(.small)
++                    } else {
++                        Button("Use current model") {}
++                            .buttonStyle(.plain)
++                            .foregroundColor(.secondary)
+ 
+-                if isReadOnly {
+-                    Button("Close") { dismiss() }
++                        Button("Select Model") {
++                            modelPresetName = promptViewModel.preferredModel
++                        }
+                         .buttonStyle(CustomButtonStyle())
+-                } else {
+-                    Button("Save") {
+-                        save()
+-                        dismiss()
++                        .controlSize(.small)
+                     }
+-                    .buttonStyle(CustomButtonStyle())
+-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
++
++                    Spacer()
+                 }
++                .disabled(isReadOnly)
++
++                Text("When set, this model will be used for this preset unless MCP explicitly provides a model.")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
+             }
+-            .padding()
+         }
+-        .frame(width: 560 * fontPreset.scaleFactor, height: 700 * fontPreset.scaleFactor)
+-        .onAppear(perform: preload)
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/CopyPresetsSettingsView.swift b/Sources/RepoPrompt/Features/Settings/Views/CopyPresetsSettingsView.swift
+index cc3ccced..91ad6453 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/CopyPresetsSettingsView.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/CopyPresetsSettingsView.swift
+@@ -562,295 +562,313 @@ private struct CopyPresetEditView: View {
+     var body: some View {
+         VStack(spacing: 12) {
+-            HStack {
+-                Text(titleText)
+-                    .font(.title2)
+-                Spacer()
+-
+-                if editMode == .builtInOverrides {
+-                    Button("Reset All") {
+-                        resetAllOverrides()
+-                    }
+-                    .buttonStyle(CustomButtonStyle())
+-                    .foregroundColor(.orange)
++            editorHeader
++            Divider()
++            overrideInfoBanner
+ 
+-                    Button("Duplicate") {
+-                        duplicateBuiltIn()
+-                    }
+-                    .buttonStyle(CustomButtonStyle())
++            ScrollView {
++                VStack(alignment: .leading, spacing: 16) {
++                    overviewSection
++                    contentSection
++                    projectStructureSection
++                    codeMapsSection
++                    gitDiffSection
++                    storedPromptsSection
+                 }
++                .padding(.horizontal)
++                .padding(.bottom, 8)
+             }
+-            .padding(.horizontal)
+-            .padding(.top)
+ 
+             Divider()
++            editorFooter
++        }
++        .frame(
++            minWidth: 640 * fontPreset.scaleFactor,
++            idealWidth: 760 * fontPreset.scaleFactor,
++            maxWidth: 1100 * fontPreset.scaleFactor,
++            minHeight: 680 * fontPreset.scaleFactor,
++            idealHeight: 760 * fontPreset.scaleFactor,
++            maxHeight: 1200 * fontPreset.scaleFactor
++        )
++        .onAppear(perform: preload)
++    }
++
++    private var editorHeader: some View {
++        HStack {
++            Text(titleText)
++                .font(.title2)
++            Spacer()
+ 
+-            // Info banner for override mode
+             if editMode == .builtInOverrides {
+-                HStack {
+-                    Image(systemName: "info.circle.fill")
+-                        .foregroundColor(.blue)
+-                    Text("You are customizing a built-in preset. Your changes will be saved as personal overrides.")
+-                        .font(.caption)
+-                        .foregroundColor(.secondary)
+-                    Spacer()
++                Button("Reset All") {
++                    resetAllOverrides()
+                 }
+-                .padding(.horizontal)
+-                .padding(.vertical, 8)
+-                .background(Color.blue.opacity(0.1))
+-                .cornerRadius(8)
+-                .padding(.horizontal)
++                .buttonStyle(CustomButtonStyle())
++                .foregroundColor(.orange)
++
++                Button("Duplicate") {
++                    duplicateBuiltIn()
++                }
++                .buttonStyle(CustomButtonStyle())
+             }
++        }
++        .padding(.horizontal)
++        .padding(.top)
++    }
+ 
+-            ScrollView {
+-                VStack(alignment: .leading, spacing: 16) {
+-                    // Overview
+-                    section(title: "Overview") {
+-                        Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+-                            GridRow {
+-                                Text("Name")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                if isOverviewDisabled || isReadOnly {
+-                                    ReadOnlyInputBox(
+-                                        text: name,
+-                                        placeholder: "Preset Name"
+-                                    )
+-                                } else {
+-                                    TextField("Preset Name", text: $name)
+-                                        .textFieldStyle(.roundedBorder)
+-                                }
+-                            }
+-                            GridRow {
+-                                Text("Icon")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                HStack {
+-                                    // Icon display
+-                                    Text(icon.isEmpty ? "📋" : icon)
+-                                        .font(.system(size: 24))
+-                                        .frame(width: 40, height: 40)
+-                                        .background(Color(NSColor.controlBackgroundColor))
+-                                        .cornerRadius(8)
+-                                        .overlay(
+-                                            RoundedRectangle(cornerRadius: 8)
+-                                                .stroke(Color.gray.opacity(0.3), lineWidth: 1)
+-                                        )
+-
+-                                    // Hidden text field for emoji input
+-                                    TextField("", text: $icon)
+-                                        .frame(width: 1, height: 1)
+-                                        .opacity(0)
+-                                        .focused($iconFieldFocused)
+-                                        .disabled(isOverviewDisabled || isReadOnly)
+-
+-                                    if !(isOverviewDisabled || isReadOnly) {
+-                                        Button("Choose Emoji") {
+-                                            icon = "" // Clear field
+-                                            iconFieldFocused = true
+-                                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+-                                                NSApp.orderFrontCharacterPalette(nil)
+-                                            }
+-                                        }
+-                                        .buttonStyle(CustomButtonStyle())
+-                                        .controlSize(.small)
+-                                    }
+-
+-                                    Spacer()
+-                                }
+-                            }
+-                            GridRow {
+-                                Text("Description")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                if isOverviewDisabled || isReadOnly {
+-                                    ReadOnlyInputBox(
+-                                        text: descriptionText,
+-                                        placeholder: "Optional description",
+-                                        minHeight: 56,
+-                                        multiline: true
+-                                    )
+-                                } else {
+-                                    TextField("Optional description", text: $descriptionText, axis: .vertical)
+-                                        .lineLimit(2 ... 4)
+-                                        .textFieldStyle(.roundedBorder)
+-                                }
+-                            }
+-                        }
+-                    }
++    @ViewBuilder
++    private var overrideInfoBanner: some View {
++        if editMode == .builtInOverrides {
++            HStack {
++                Image(systemName: "info.circle.fill")
++                    .foregroundColor(.blue)
++                Text("You are customizing a built-in preset. Your changes will be saved as personal overrides.")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++                Spacer()
++            }
++            .padding(.horizontal)
++            .padding(.vertical, 8)
++            .background(Color.blue.opacity(0.1))
++            .cornerRadius(8)
++            .padding(.horizontal)
++        }
++    }
+ 
+-                    // Content
+-                    section(title: "Content") {
+-                        VStack(alignment: .leading, spacing: 12) {
+-                            // Include files toggle with description
+-                            VStack(alignment: .leading, spacing: 4) {
+-                                Toggle("Include files", isOn: $includeFiles)
+-                                    .disabled(isOverviewDisabled || isReadOnly)
+-                                Text("Include the content of selected files in the copy.")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                    .padding(.leading, 20)
+-                            }
++    private var editorFooter: some View {
++        HStack {
++            Button("Cancel") { dismiss() }
++                .buttonStyle(CustomButtonStyle())
++                .keyboardShortcut(.escape, modifiers: [])
+ 
+-                            // Include user prompt toggle with description
+-                            VStack(alignment: .leading, spacing: 4) {
+-                                Toggle("Include user prompt", isOn: $includeUserPrompt)
+-                                    .disabled(isOverviewDisabled || isReadOnly)
+-                                Text("Include your instruction text from the main prompt field.")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-                                    .padding(.leading, 20)
+-                            }
+-                        }
+-                    }
++            Spacer()
+ 
+-                    // Project Structure
+-                    section(title: "Project Structure") {
+-                        Picker("", selection: $fileTreeMode) {
+-                            ForEach(FileTreeOption.allCases) { option in
+-                                Text(option.rawValue).tag(option)
+-                            }
+-                        }
+-                        .pickerStyle(.segmented)
+-                        .labelsHidden()
+-                        .disabled(isReadOnly)
++            if isReadOnly {
++                Button("Close") { dismiss() }
++                    .buttonStyle(CustomButtonStyle())
++            } else {
++                Button("Save") {
++                    save()
++                    dismiss()
++                }
++                .buttonStyle(CustomButtonStyle())
++                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
++            }
++        }
++        .padding()
++    }
+ 
+-                        VStack(alignment: .leading, spacing: 6) {
+-                            Text(fileTreeMode.caption)
+-                                .font(.caption)
+-                                .foregroundColor(.secondary)
+-                            Text("Adds an ASCII project structure map so copied prompts include organization and file locations.")
+-                                .font(.caption)
+-                                .foregroundColor(.secondary)
+-                        }
++    private var overviewSection: some View {
++        section(title: "Overview") {
++            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
++                GridRow {
++                    Text("Name")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                    if isOverviewDisabled || isReadOnly {
++                        ReadOnlyInputBox(text: name, placeholder: "Preset Name")
++                    } else {
++                        TextField("Preset Name", text: $name)
++                            .textFieldStyle(.roundedBorder)
+                     }
+-
+-                    // Code Maps
+-                    section(title: "Code Maps") {
+-                        Picker("", selection: $codeMapUsage) {
+-                            ForEach(CodeMapUsage.allCases, id: \.self) { usage in
+-                                Text(usage.rawValue.capitalized).tag(usage)
++                }
++                GridRow {
++                    Text("Icon")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                    HStack {
++                        Text(icon.isEmpty ? "📋" : icon)
++                            .font(.system(size: 24))
++                            .frame(width: 40, height: 40)
++                            .background(Color(NSColor.controlBackgroundColor))
++                            .cornerRadius(8)
++                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.gray.opacity(0.3), lineWidth: 1))
++
++                        TextField("", text: $icon)
++                            .frame(width: 1, height: 1)
++                            .opacity(0)
++                            .focused($iconFieldFocused)
++                            .disabled(isOverviewDisabled || isReadOnly)
++
++                        if !(isOverviewDisabled || isReadOnly) {
++                            Button("Choose Emoji") {
++                                icon = ""
++                                iconFieldFocused = true
++                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
++                                    NSApp.orderFrontCharacterPalette(nil)
++                                }
+                             }
++                            .buttonStyle(CustomButtonStyle())
++                            .controlSize(.small)
+                         }
+-                        .pickerStyle(.segmented)
+-                        .labelsHidden()
+-                        .disabled(isReadOnly)
+ 
+-                        Text(codeMapUsage.caption)
+-                            .font(.caption)
+-                            .foregroundColor(.secondary)
++                        Spacer()
+                     }
+-
+-                    // Git
+-                    section(title: "Git Diff") {
+-                        Picker("", selection: $gitInclusion) {
+-                            Text("None").tag(GitInclusion.none)
+-                            Text("Selected").tag(GitInclusion.selected)
+-                            Text("Complete").tag(GitInclusion.complete)
+-                        }
+-                        .pickerStyle(.segmented)
+-                        .labelsHidden()
+-                        .disabled(isReadOnly)
+-
+-                        Text("Include diffs from your working changes. \"Selected\" includes only checked files, \"Complete\" includes all changes.")
+-                            .font(.caption)
+-                            .foregroundColor(.secondary)
++                }
++                GridRow {
++                    Text("Description")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                    if isOverviewDisabled || isReadOnly {
++                        ReadOnlyInputBox(
++                            text: descriptionText,
++                            placeholder: "Optional description",
++                            minHeight: 56,
++                            multiline: true
++                        )
++                    } else {
++                        TextField("Optional description", text: $descriptionText, axis: .vertical)
++                            .lineLimit(2 ... 4)
++                            .textFieldStyle(.roundedBorder)
+                     }
++                }
++            }
++        }
++    }
+ 
+-                    // Stored Prompts - using tags like in InstructionsView
+-                    section(title: "Stored Prompts") {
+-                        VStack(alignment: .leading, spacing: 10) {
+-                            // Description text at the top
+-                            Text("Meta-instructions to include with this preset (e.g., [Architect], [Review]).")
+-                                .font(.caption)
+-                                .foregroundColor(.secondary)
++    private var contentSection: some View {
++        section(title: "Content") {
++            VStack(alignment: .leading, spacing: 12) {
++                VStack(alignment: .leading, spacing: 4) {
++                    Toggle("Include files", isOn: $includeFiles)
++                        .disabled(isOverviewDisabled || isReadOnly)
++                    Text("Include the content of selected files in the copy.")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                        .padding(.leading, 20)
++                }
+ 
+-                            // Selected prompts as tags or empty state
+-                            if !selectedStoredPromptIDs.isEmpty {
+-                                let selectedPrompts = promptViewModel.storedPrompts.filter { selectedStoredPromptIDs.contains($0.id) }
+-                                let maxVisible = 3
+-                                HStack(spacing: 6) {
+-                                    ForEach(selectedPrompts.prefix(maxVisible)) { prompt in
+-                                        StoredPromptChip(
+-                                            prompt: prompt,
+-                                            onRemove: {
+-                                                guard !isReadOnly else { return }
+-                                                selectedStoredPromptIDs.remove(prompt.id)
+-                                            },
+-                                            isReadOnly: isReadOnly
+-                                        )
+-                                    }
+-                                    if selectedPrompts.count > maxVisible {
+-                                        Text("+ \(selectedPrompts.count - maxVisible) more")
+-                                            .font(.caption)
+-                                            .foregroundColor(.secondary)
+-                                    }
+-                                }
+-                            } else {
+-                                Text("No prompts selected")
+-                                    .font(.caption)
+-                                    .foregroundColor(Color.secondary.opacity(0.6))
+-                                    .italic()
+-                            }
++                VStack(alignment: .leading, spacing: 4) {
++                    Toggle("Include user prompt", isOn: $includeUserPrompt)
++                        .disabled(isOverviewDisabled || isReadOnly)
++                    Text("Include your instruction text from the main prompt field.")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                        .padding(.leading, 20)
++                }
++            }
++        }
++    }
+ 
+-                            // Add button
+-                            if !isReadOnly {
+-                                Menu {
+-                                    ForEach(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }) { prompt in
+-                                        Button(action: {
+-                                            selectedStoredPromptIDs.insert(prompt.id)
+-                                        }) {
+-                                            Text(prompt.title)
+-                                        }
+-                                    }
+-                                } label: {
+-                                    HStack(spacing: 4) {
+-                                        Image(systemName: "plus")
+-                                        Text("Add Prompt")
+-                                    }
+-                                    .font(.caption)
+-                                }
+-                                .menuStyle(BorderlessButtonMenuStyle())
+-                                .menuIndicator(.hidden)
+-                                .disabled(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }.isEmpty)
+-                            }
+-                        }
+-                    }
++    private var projectStructureSection: some View {
++        section(title: "Project Structure") {
++            Picker("", selection: $fileTreeMode) {
++                ForEach(FileTreeOption.allCases) { option in
++                    Text(option.rawValue).tag(option)
+                 }
+-                .padding(.horizontal)
+-                .padding(.bottom, 8)
+             }
++            .pickerStyle(.segmented)
++            .labelsHidden()
++            .disabled(isReadOnly)
++
++            VStack(alignment: .leading, spacing: 6) {
++                Text(fileTreeMode.caption)
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++                Text("Adds an ASCII project structure map so copied prompts include organization and file locations.")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++            }
++        }
++    }
+ 
+-            Divider()
++    private var codeMapsSection: some View {
++        section(title: "Code Maps") {
++            Picker("", selection: $codeMapUsage) {
++                ForEach(CodeMapUsage.allCases, id: \.self) { usage in
++                    Text(usage.rawValue.capitalized).tag(usage)
++                }
++            }
++            .pickerStyle(.segmented)
++            .labelsHidden()
++            .disabled(isReadOnly)
+ 
+-            HStack {
+-                Button("Cancel") { dismiss() }
+-                    .buttonStyle(CustomButtonStyle())
+-                    .keyboardShortcut(.escape, modifiers: [])
++            Text(codeMapUsage.caption)
++                .font(.caption)
++                .foregroundColor(.secondary)
++        }
++    }
+ 
+-                Spacer()
++    private var gitDiffSection: some View {
++        section(title: "Git Diff") {
++            Picker("", selection: $gitInclusion) {
++                Text("None").tag(GitInclusion.none)
++                Text("Selected").tag(GitInclusion.selected)
++                Text("Complete").tag(GitInclusion.complete)
++            }
++            .pickerStyle(.segmented)
++            .labelsHidden()
++            .disabled(isReadOnly)
++
++            Text("Include diffs from your working changes. \"Selected\" includes only checked files, \"Complete\" includes all changes.")
++                .font(.caption)
++                .foregroundColor(.secondary)
++        }
++    }
++
++    private var storedPromptsSection: some View {
++        section(title: "Stored Prompts") {
++            VStack(alignment: .leading, spacing: 10) {
++                Text("Meta-instructions to include with this preset (e.g., [Architect], [Review]).")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
++
++                selectedStoredPromptsView
++                addStoredPromptMenu
++            }
++        }
++    }
++
++    @ViewBuilder
++    private var selectedStoredPromptsView: some View {
++        if !selectedStoredPromptIDs.isEmpty {
++            let selectedPrompts = promptViewModel.storedPrompts.filter { selectedStoredPromptIDs.contains($0.id) }
++            let maxVisible = 3
++            HStack(spacing: 6) {
++                ForEach(selectedPrompts.prefix(maxVisible)) { prompt in
++                    StoredPromptChip(
++                        prompt: prompt,
++                        onRemove: {
++                            guard !isReadOnly else { return }
++                            selectedStoredPromptIDs.remove(prompt.id)
++                        },
++                        isReadOnly: isReadOnly
++                    )
++                }
++                if selectedPrompts.count > maxVisible {
++                    Text("+ \(selectedPrompts.count - maxVisible) more")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                }
++            }
++        } else {
++            Text("No prompts selected")
++                .font(.caption)
++                .foregroundColor(Color.secondary.opacity(0.6))
++                .italic()
++        }
++    }
+ 
+-                if isReadOnly {
+-                    Button("Close") { dismiss() }
+-                        .buttonStyle(CustomButtonStyle())
+-                } else {
+-                    Button("Save") {
+-                        save()
+-                        dismiss()
++    @ViewBuilder
++    private var addStoredPromptMenu: some View {
++        if !isReadOnly {
++            Menu {
++                ForEach(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }) { prompt in
++                    Button(action: {
++                        selectedStoredPromptIDs.insert(prompt.id)
++                    }) {
++                        Text(prompt.title)
+                     }
+-                    .buttonStyle(CustomButtonStyle())
+-                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                 }
++            } label: {
++                HStack(spacing: 4) {
++                    Image(systemName: "plus")
++                    Text("Add Prompt")
++                }
++                .font(.caption)
+             }
+-            .padding()
++            .menuStyle(BorderlessButtonMenuStyle())
++            .menuIndicator(.hidden)
++            .disabled(promptViewModel.storedPrompts.filter { !selectedStoredPromptIDs.contains($0.id) }.isEmpty)
+         }
+-        .frame(
+-            minWidth: 640 * fontPreset.scaleFactor,
+-            idealWidth: 760 * fontPreset.scaleFactor,
+-            maxWidth: 1100 * fontPreset.scaleFactor,
+-            minHeight: 680 * fontPreset.scaleFactor,
+-            idealHeight: 760 * fontPreset.scaleFactor,
+-            maxHeight: 1200 * fontPreset.scaleFactor
+-        )
+-        .onAppear(perform: preload)
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/PermissionsSettingsView.swift b/Sources/RepoPrompt/Features/Settings/Views/PermissionsSettingsView.swift
+index 44937104..e1b11fba 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/PermissionsSettingsView.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/PermissionsSettingsView.swift
+@@ -366,115 +366,124 @@ private struct TrustedClientRow: View {
+     var body: some View {
+         VStack(spacing: 0) {
+-            // Client header. The entire header area (icon, client info, chevron) is
+-            // wrapped in a single Button so clicking anywhere in the row toggles
+-            // expansion — not just the chevron. The "Remove all" button stays a
+-            // sibling so it retains its own click target and doesn't accidentally
+-            // collapse the row.
+-            HStack(spacing: 12) {
+-                Button(action: { withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() } }) {
+-                    HStack(spacing: 12) {
+-                        // Client icon
+-                        ZStack {
+-                            Circle()
+-                                .fill(Color.accentColor.opacity(0.15))
+-                                .frame(width: 36, height: 36)
+-
+-                            Image(systemName: clientIcon)
+-                                .font(.system(size: 16, weight: .medium))
+-                                .foregroundColor(.accentColor)
+-                        }
+-
+-                        // Client info
+-                        VStack(alignment: .leading, spacing: 2) {
+-                            Text(policy.clientID)
+-                                .font(.subheadline.weight(.medium))
+-                                .foregroundColor(.primary)
+-                                .lineLimit(1)
+-
+-                            HStack(spacing: 8) {
+-                                Text("\(policy.allowedOperations.count) permission\(policy.allowedOperations.count == 1 ? "" : "s")")
+-                                    .font(.caption)
+-                                    .foregroundColor(.secondary)
+-
+-                                if let lastUsed = policy.lastUsedAt {
+-                                    Text("•")
+-                                        .font(.caption)
+-                                        .foregroundColor(.secondary.opacity(0.5))
+-                                    Text("Last used \(lastUsed, style: .relative) ago")
+-                                        .font(.caption)
+-                                        .foregroundColor(.secondary)
+-                                }
+-                            }
+-                        }
+-
+-                        Spacer()
++            clientHeader
++            if isExpanded {
++                operationsList
++            }
++        }
++        .background(Color.primary.opacity(0.03))
++        .cornerRadius(10)
++        .overlay(
++            RoundedRectangle(cornerRadius: 10)
++                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
++        )
++    }
+ 
+-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+-                            .font(.system(size: 12, weight: .medium))
+-                            .foregroundColor(.secondary)
+-                    }
+-                    .contentShape(Rectangle())
+-                }
+-                .buttonStyle(PlainButtonStyle())
++    private var sortedOperations: [WorkspaceApprovalOperation] {
++        Array(policy.allowedOperations).sorted { $0.rawValue < $1.rawValue }
++    }
+ 
+-                // Remove all button (independent action, kept outside the toggle button)
+-                Button(action: onRemoveAll) {
+-                    Image(systemName: "xmark.circle.fill")
+-                        .font(.system(size: 16))
+-                        .foregroundColor(.secondary.opacity(isHovering ? 1 : 0.5))
++    private var clientHeader: some View {
++        HStack(spacing: 12) {
++            Button(action: toggleExpanded) {
++                HStack(spacing: 12) {
++                    clientIconView
++                    clientInfo
++                    Spacer()
++                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
++                        .font(.system(size: 12, weight: .medium))
++                        .foregroundColor(.secondary)
+                 }
+-                .buttonStyle(PlainButtonStyle())
+-                .hoverTooltip("Remove all permissions for this client")
+-                .accessibilityLabel("Remove all permissions for this client")
++                .contentShape(Rectangle())
+             }
+-            .padding(12)
+-            .background(Color.primary.opacity(0.03))
+-            .onHover { isHovering = $0 }
+-
+-            // Expanded operations list
+-            if isExpanded {
+-                VStack(spacing: 0) {
+-                    Divider()
++            .buttonStyle(PlainButtonStyle())
+ 
+-                    ForEach(Array(policy.allowedOperations).sorted(by: { $0.rawValue < $1.rawValue }), id: \.self) { operation in
+-                        HStack(spacing: 12) {
+-                            Image(systemName: operation.iconName)
+-                                .font(.system(size: 14))
+-                                .foregroundColor(operationColor(operation))
+-                                .frame(width: 20)
++            Button(action: onRemoveAll) {
++                Image(systemName: "xmark.circle.fill")
++                    .font(.system(size: 16))
++                    .foregroundColor(.secondary.opacity(isHovering ? 1 : 0.5))
++            }
++            .buttonStyle(PlainButtonStyle())
++            .help("Remove all permissions for this client")
++        }
++        .padding(12)
++        .background(Color.primary.opacity(0.03))
++        .onHover { isHovering = $0 }
++    }
+ 
+-                            Text(operation.displayName)
+-                                .font(.caption)
+-                                .foregroundColor(.primary)
++    private var clientIconView: some View {
++        ZStack {
++            Circle()
++                .fill(Color.accentColor.opacity(0.15))
++                .frame(width: 36, height: 36)
++            Image(systemName: clientIcon)
++                .font(.system(size: 16, weight: .medium))
++                .foregroundColor(.accentColor)
++        }
++    }
+ 
+-                            RiskBadge(riskLevel: operation.riskLevel)
++    private var clientInfo: some View {
++        VStack(alignment: .leading, spacing: 2) {
++            Text(policy.clientID)
++                .font(.subheadline.weight(.medium))
++                .foregroundColor(.primary)
++                .lineLimit(1)
+ 
+-                            Spacer()
++            HStack(spacing: 8) {
++                Text("\(policy.allowedOperations.count) permission\(policy.allowedOperations.count == 1 ? "" : "s")")
++                    .font(.caption)
++                    .foregroundColor(.secondary)
+ 
+-                            Button(action: { onRemoveOperation(operation) }) {
+-                                Text("Revoke")
+-                                    .font(.caption)
+-                                    .foregroundColor(.red)
+-                            }
+-                            .buttonStyle(PlainButtonStyle())
+-                        }
+-                        .padding(.horizontal, 16)
+-                        .padding(.vertical, 8)
++                if let lastUsed = policy.lastUsedAt {
++                    Text("•")
++                        .font(.caption)
++                        .foregroundColor(.secondary.opacity(0.5))
++                    Text("Last used \(lastUsed, style: .relative) ago")
++                        .font(.caption)
++                        .foregroundColor(.secondary)
++                }
++            }
++        }
++    }
+ 
+-                        if operation != policy.allowedOperations.sorted(by: { $0.rawValue < $1.rawValue }).last {
+-                            Divider()
+-                                .padding(.leading, 48)
+-                        }
+-                    }
++    private var operationsList: some View {
++        VStack(spacing: 0) {
++            Divider()
++            ForEach(sortedOperations, id: \.self) { operation in
++                operationRow(operation)
++                if operation != sortedOperations.last {
++                    Divider()
++                        .padding(.leading, 48)
+                 }
+-                .background(Color.primary.opacity(0.02))
+             }
+         }
+-        .background(Color.primary.opacity(0.03))
+-        .cornerRadius(10)
+-        .overlay(
+-            RoundedRectangle(cornerRadius: 10)
+-                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+-        )
++        .background(Color.primary.opacity(0.02))
++    }
++
++    private func operationRow(_ operation: WorkspaceApprovalOperation) -> some View {
++        HStack(spacing: 12) {
++            Image(systemName: operation.iconName)
++                .font(.system(size: 14))
++                .foregroundColor(operationColor(operation))
++                .frame(width: 20)
++            Text(operation.displayName)
++                .font(.caption)
++                .foregroundColor(.primary)
++            RiskBadge(riskLevel: operation.riskLevel)
++            Spacer()
++            Button(action: { onRemoveOperation(operation) }) {
++                Text("Revoke")
++                    .font(.caption)
++                    .foregroundColor(.red)
++            }
++            .buttonStyle(PlainButtonStyle())
++        }
++        .padding(.horizontal, 16)
++        .padding(.vertical, 8)
++    }
++
++    private func toggleExpanded() {
++        withAnimation(.easeInOut(duration: 0.2)) {
++            isExpanded.toggle()
++        }
+     }
+ 
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/SettingsView.swift b/Sources/RepoPrompt/Features/Settings/Views/SettingsView.swift
+index 24ec4154..0c6d06cf 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/SettingsView.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/SettingsView.swift
+@@ -88,4 +88,9 @@ struct SettingsView: View {
+             // Left sidebar — native sectioned list, Xcode-like rhythm.
+             VStack(spacing: 0) {
++                #if os(Linux)
++                TextField("Search settings", text: $searchText)
++                    .adwaitaStyle("omni-search")
++                    .padding(8)
++                #else
+                 sidebarSearchBox
+                     .padding(.horizontal, fontPreset.scaledClamped(8, max: 12))
+@@ -94,7 +99,35 @@ struct SettingsView: View {
+                     .frame(maxWidth: .infinity)
+                     .background(SettingsSidebarMaterialView())
++                #endif
+ 
++                #if os(Linux)
++                ScrollView {
++                    VStack(alignment: .leading, spacing: 6) {
++                        if searchText.isEmpty {
++                            ForEach(Self.sidebarSectionOrder, id: \.self) { section in
++                                Text(section.title).font(.headline)
++                                ForEach(tabs(in: section), id: \.self) { tab in
++                                    Button(tab.title) { selectedTab = tab }
++                                        .adwaitaStyle(selectedTab == tab ? "flat omni-choice omni-selected" : "flat omni-choice")
++                                }
++                            }
++                        } else if searchResults.isEmpty {
++                            noResultsView
++                        } else {
++                            ForEach(searchResults, id: \.self) { tab in
++                                Button(tab.title) { selectedTab = tab }
++                                    .adwaitaStyle(selectedTab == tab ? "flat omni-choice omni-selected" : "flat omni-choice")
++                            }
++                        }
++                    }
++                    .padding(8)
++                }
++                #else
+                 sidebarList
++                #endif
+             }
++            #if os(Linux)
++            .frame(width: 230)
++            #else
+             .frame(
+                 minWidth: fontPreset.scaledClamped(200, max: 250),
+@@ -102,4 +135,5 @@ struct SettingsView: View {
+                 maxWidth: fontPreset.scaledClamped(260, max: 330)
+             )
++            #endif
+ 
+             Divider()
+diff --git a/Sources/RepoPrompt/Features/Settings/Views/SettingsWindowCoordinator.swift b/Sources/RepoPrompt/Features/Settings/Views/SettingsWindowCoordinator.swift
+index 8680841e..e047678b 100644
+--- a/Sources/RepoPrompt/Features/Settings/Views/SettingsWindowCoordinator.swift
++++ b/Sources/RepoPrompt/Features/Settings/Views/SettingsWindowCoordinator.swift
+@@ -6,4 +6,7 @@ import SwiftUI
+ final class SettingsWindowModel: ObservableObject {
+     @Published var selectedTab: SettingsTab
++    #if os(Linux)
++    @Published var presentedWindowID: Int?
++    #endif
+ 
+     init(selectedTab: SettingsTab = .appearance) {
+@@ -54,4 +57,8 @@ final class SettingsWindowCoordinator: NSObject, NSWindowDelegate {
+     }
+ 
++    #if os(Linux)
++    let linuxSettings = SettingsWindowModel()
++    #endif
++
+     private var windowController: NSWindowController?
+     private var hostingController: NSHostingController<SettingsWindowRootView>?
+@@ -63,4 +70,11 @@ final class SettingsWindowCoordinator: NSObject, NSWindowDelegate {
+ 
+     func open(windowState: WindowState, selectedTab: SettingsTab? = nil) {
++        #if os(Linux)
++        // NSWindowController is a compatibility shell on Linux. Present on the
++        // selected native window via the same model and content as macOS.
++        targetedWindowState = windowState
++        if let selectedTab { linuxSettings.selectedTab = selectedTab }
++        linuxSettings.presentedWindowID = windowState.windowID
++        #else
+         let model = ensureModel(selectedTab: selectedTab)
+         targetedWindowState = windowState
+@@ -129,4 +143,5 @@ final class SettingsWindowCoordinator: NSObject, NSWindowDelegate {
+ 
+         show(windowController: windowController)
++        #endif
+     }
+ 
+@@ -141,4 +156,7 @@ final class SettingsWindowCoordinator: NSObject, NSWindowDelegate {
+ 
+     func close() {
++        #if os(Linux)
++        linuxSettings.presentedWindowID = nil
++        #endif
+         windowController?.close()
+         clearWindowReferences()

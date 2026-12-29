@@ -121,6 +121,10 @@ static void omni_macos_text_input_install_monitor_once(void) {
   }];
 }
 
+void omni_macos_text_input_uninstall(void *app) {
+  [omni_registered_text_input_apps() removeObject:[NSValue valueWithPointer:app]];
+}
+
 void omni_macos_text_input_install(void *app) {
   if (!app) return;
   [omni_registered_text_input_apps() addObject:[NSValue valueWithPointer:app]];
