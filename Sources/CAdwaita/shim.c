@@ -154,7 +154,8 @@ struct OmniAdwApp {
   GtkWidget *modal_focus_entry;  // Weak.
   gboolean modal_focus_selects;
   gboolean modal_drop_replayed_key;
-  GdkEvent *modal_replayed_key;
+  GdkEvent *modal_replayed_key;  // Put back, not yet seen again.
+  GdkEvent *modal_released_key;  // The last one let through.
   GQueue modal_held_keys;
   guint modal_focus_source;
   guint modal_replay_timeout;
@@ -5512,14 +5513,15 @@ static void omni_modal_replay_next_key(OmniAdwApp *app) {
 
 // Returns TRUE when the key must not be handled now.
 static gboolean omni_modal_hold_key(OmniAdwApp *app, GtkEventControllerKey *controller) {
-  // Fields have their own controller. Only the window's sees each event exactly once.
-  if (GTK_EVENT_CONTROLLER(controller) != app->key_controller) return FALSE;
   GdkEvent *event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(controller));
   if (!event) return FALSE;
+  // The window and the field each have a controller, so one event can come through twice.
+  if (event == app->modal_released_key) return FALSE;
   if (event == app->modal_replayed_key) {
     gboolean drop = app->modal_drop_replayed_key;
     app->modal_drop_replayed_key = FALSE;
-    g_clear_pointer(&app->modal_replayed_key, gdk_event_unref);
+    g_clear_pointer(&app->modal_released_key, gdk_event_unref);
+    app->modal_released_key = g_steal_pointer(&app->modal_replayed_key);
     omni_modal_replay_next_key(app);
     return drop;
   }
@@ -7137,6 +7139,7 @@ void omni_adw_app_free(OmniAdwApp *app) {
   if (app->modal_dismiss_source != 0) g_source_remove(app->modal_dismiss_source);
   omni_modal_drop_held_keys(app);
   if (app->modal_replay_timeout) g_source_remove(app->modal_replay_timeout);
+  g_clear_pointer(&app->modal_released_key, gdk_event_unref);
   g_clear_pointer(&app->modal_replayed_key, gdk_event_unref);
   if (app->modal_dialog) adw_dialog_force_close(app->modal_dialog);
   if (app->settings_window) gtk_window_destroy(GTK_WINDOW(app->settings_window));

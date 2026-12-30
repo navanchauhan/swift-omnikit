@@ -407,6 +407,62 @@ static void check_sheets(void) {
   puts("sheet close actions, alert responses, field focus and cursor passed");
 }
 
+static void no_key(int32_t action_id, int32_t kind, uint32_t codepoint, void *context) {
+  (void)action_id; (void)kind; (void)codepoint; (void)context;
+}
+
+static void type_keys(const char *text) {
+  char *argv[] = {"xdotool", "type", "--delay", "15", (char *)text, NULL};
+  assert(g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, NULL, NULL, NULL));
+}
+
+// Real key events, sent before GTK gets to run and so before the sheet can take input.
+static void check_early_typing(void) {
+  char *tool = g_find_program_in_path("xdotool");
+  if (!tool) {
+    puts("early typing SKIPPED: xdotool is not installed");
+    return;
+  }
+  g_free(tool);
+  GtkWidget *window = adw_window_new();
+  GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_window_set_default_size(GTK_WINDOW(window), 700, 600);
+  adw_window_set_content(ADW_WINDOW(window), body);
+  OmniAdwApp app = {
+    .window = window, .body_slot = body, .content = body,
+    .callback = record_action, .text_callback = record_text, .key_callback = no_key
+  };
+  app.key_controller = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(app.key_controller, GTK_PHASE_CAPTURE);
+  g_signal_connect(app.key_controller, "key-pressed", G_CALLBACK(on_key_pressed), &app);
+  gtk_widget_add_controller(window, app.key_controller);
+  gtk_window_present(GTK_WINDOW(window));
+  spin(300);
+
+  omni_adw_app_present_modal(&app, entry_sheet("suggested", 0, 7), "Sheet");
+  type_keys("Blog_posts");
+  spin(80);
+  type_keys("_and_more");
+  spin(800);
+  assert(strcmp(last_text, "Blog_posts_and_more") == 0);
+  assert(!app.modal_replayed_key && g_queue_is_empty(&app.modal_held_keys));
+
+  // Keys held for a sheet that closes go nowhere, including the one already put back.
+  adw_dialog_close(app.modal_dialog);
+  spin(500);
+  strcpy(last_text, "unchanged");
+  omni_adw_app_present_modal(&app, entry_sheet("suggested", 0, 7), "Sheet");
+  type_keys("lost");
+  spin(5);
+  adw_dialog_close(app.modal_dialog);
+  spin(1500);
+  assert(strcmp(last_text, "unchanged") == 0);
+  assert(!app.modal_awaiting_focus && !app.modal_replayed_key && g_queue_is_empty(&app.modal_held_keys));
+  gtk_window_destroy(GTK_WINDOW(window));
+  spin(50);
+  puts("keys typed before a sheet is ready passed");
+}
+
 int main(void) {
   g_setenv("GTK_A11Y", "test", TRUE);
   adw_init();
@@ -418,6 +474,7 @@ int main(void) {
   check_editing();
   check_programmatic_updates();
   check_sheets();
+  check_early_typing();
   const char *text = "let a = 1;\n    let b = a + 1;\n\nprint(b)";
   OmniAdwNode *short_node = omni_adw_text_new(text);
   GtkWidget *label = short_node->widget;
