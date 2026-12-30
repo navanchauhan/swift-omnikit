@@ -302,3 +302,39 @@ import Testing
     #expect(adwaitaKeyboardShortcut(modifiers: 10, codepoint: 66) == KeyboardShortcut("b", modifiers: [.control, .shift]))
     #expect(adwaitaKeyboardShortcut(modifiers: 5, codepoint: 102) == KeyboardShortcut("f", modifiers: [.command, .option]))
 }
+
+@MainActor
+private func snapshot<V: View>(_ view: V) -> (tint: Color?, nodes: [SemanticNode]) {
+    func all(_ node: SemanticNode) -> [SemanticNode] { [node] + node.children.flatMap(all) }
+    let runtime = _UIRuntime()
+    let root = runtime.semanticSnapshot(view, size: _Size(width: 80, height: 24)).root
+    return (runtime.lastWindowTint, all(root))
+}
+
+@MainActor
+@Test func onlyATintAroundTheWholeWindowChangesNativeAccents() {
+    #expect(snapshot(Text("a")).tint == nil)
+    #expect(snapshot(VStack { Text("a"); Text("b") }.tint(.green)).tint == .green)
+    #expect(snapshot(VStack { Text("a") }.padding().tint(.green).padding()).tint == .green)
+    #expect(snapshot(Text("a").tint(.red).tint(.green)).tint == .red)
+    #expect(snapshot(VStack { Text("a").tint(.red); Text("b") }).tint == nil)
+    #expect(snapshot(VStack { Text("a").tint(.red); Text("b") }.tint(.green)).tint == .green)
+    #expect(snapshot(Text("a").sheet(isPresented: .constant(true)) { Text("b").tint(.red) }.tint(.green).padding()).tint == .green)
+    #expect(snapshot(Text("a").sheet(isPresented: .constant(true)) { Text("b").tint(.red) }.padding()).tint == nil)
+}
+
+@MainActor
+@Test func tintStyleUsesTheNearestTint() {
+    let text = snapshot(Image("a").foregroundStyle(.tint).tint(Color(red: 0, green: 1, blue: 0)))
+    #expect("\(text.nodes)".contains("rgb(0.0,1.0,0.0)"))
+    let shape = snapshot(Circle().fill(.tint.opacity(0.1)).tint(Color(red: 0, green: 1, blue: 0)))
+    #expect("\(shape.nodes)".contains("rgb(0.0,1.0,0.0)"))
+    #expect("\(shape.nodes)".contains("0.1"))
+    let plain = snapshot(Image("a").foregroundStyle(.tint))
+    #expect("\(plain.nodes)".contains("accentColor"))
+}
+
+@Test func accentKeepsTheDesktopColorUnlessTinted() {
+    #expect(AdwaitaNodeBuilder.accentCSS(for: .accentColor) == nil)
+    #expect(AdwaitaNodeBuilder.accentCSS(for: Color(red: 1, green: 0, blue: 0)) == "#ff0000")
+}

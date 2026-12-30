@@ -3375,6 +3375,33 @@ void omni_adw_set_color_scheme(const char *scheme) {
   omni_install_semantic_color_css(dark);
 }
 
+void omni_adw_set_accent_color(const char *css_color) {
+  static GtkCssProvider *provider = NULL;
+  GdkDisplay *display = gdk_display_get_default();
+  if (!display) return;
+  GdkRGBA rgba;
+  if (!css_color || !gdk_rgba_parse(&rgba, css_color)) {
+    if (provider) gtk_css_provider_load_from_string(provider, "");
+    return;
+  }
+  if (!provider) {
+    provider = gtk_css_provider_new();
+    gtk_style_context_add_provider_for_display(
+        display, GTK_STYLE_PROVIDER(provider), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 5);
+  }
+  // White text, as the desktop's own accents use, unless the color is too light for it.
+  double luminance = 0.2126 * rgba.red * rgba.red + 0.7152 * rgba.green * rgba.green +
+                     0.0722 * rgba.blue * rgba.blue;
+  rgba.alpha = 1.0;
+  char *color = gdk_rgba_to_string(&rgba);
+  char *css = g_strdup_printf(
+      "@define-color accent_bg_color %s; @define-color accent_fg_color %s;",
+      color, luminance > 0.36 ? "rgba(0,0,0,0.87)" : "white");
+  gtk_css_provider_load_from_string(provider, css);
+  g_free(css);
+  g_free(color);
+}
+
 static void omni_entry_cancel_pending_text_commit(GtkWidget *widget);
 
 static void sync_header_entry(OmniAdwApp *app) {
@@ -4693,7 +4720,7 @@ static const char *omni_symbolic_icon_name_for_system_name(const char *system_na
   if (strstr(system_name, "shield") || strstr(system_name, "lock.")) return omni_available_symbolic_icon("security-high-symbolic", "changes-prevent-symbolic", NULL);
   if (strstr(system_name, "paperplane")) return omni_available_symbolic_icon("mail-send-symbolic", "document-send-symbolic", NULL);
   if (strstr(system_name, "paperclip")) return omni_available_symbolic_icon("mail-attachment-symbolic", "insert-image-symbolic", NULL);
-  if (strstr(system_name, "desktopcomputer") || strstr(system_name, "laptopcomputer") || strstr(system_name, "macbook")) return omni_available_symbolic_icon("computer-symbolic", "video-display-symbolic", NULL);
+  if (g_str_has_prefix(system_name, "display") || strstr(system_name, "desktopcomputer") || strstr(system_name, "laptopcomputer") || strstr(system_name, "macbook")) return omni_available_symbolic_icon("computer-symbolic", "video-display-symbolic", NULL);
   if (strstr(system_name, "questionmark")) return omni_available_symbolic_icon("help-about-symbolic", "dialog-information-symbolic", NULL);
   if (strstr(system_name, "server.rack")) return omni_available_symbolic_icon("network-server-symbolic", "computer-symbolic", NULL);
   if (strstr(system_name, "square.and.pencil")) return omni_available_symbolic_icon("document-edit-symbolic", "mail-message-new-symbolic", NULL);

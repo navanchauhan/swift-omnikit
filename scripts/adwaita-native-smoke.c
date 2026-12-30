@@ -3,6 +3,7 @@
 // GDK_BACKEND=x11 GSK_RENDERER=cairo xvfb-run -a /tmp/adwaita-native-smoke
 #include "shim.c"
 #include <assert.h>
+#include <math.h>
 static void release_node(OmniAdwNode *node) {
   g_object_unref(g_object_ref_sink(node->widget));
   omni_adw_node_free(node);
@@ -497,6 +498,27 @@ static void check_startup_sheet(void) {
   puts("sheet requested before the window exists passed");
 }
 
+static void expect_accent(double red, double green, double blue, double text) {
+  GtkWidget *label = g_object_ref_sink(gtk_label_new(""));
+  GtkStyleContext *style = gtk_widget_get_style_context(label);
+  GdkRGBA color;
+  assert(gtk_style_context_lookup_color(style, "accent_bg_color", &color));
+  assert(fabs(color.red - red) < 0.01 && fabs(color.green - green) < 0.01 && fabs(color.blue - blue) < 0.01);
+  assert(gtk_style_context_lookup_color(style, "accent_fg_color", &color));
+  assert(fabs(color.green - text) < 0.01);
+  g_object_unref(label);
+}
+
+static void check_accent(void) {
+  omni_adw_set_accent_color("#ffb000");
+  expect_accent(1, 0.69, 0, 0);
+  omni_adw_set_accent_color("#0a84ff");
+  expect_accent(0.04, 0.52, 1, 1);
+  omni_adw_set_accent_color(NULL);
+  expect_accent(0.21, 0.52, 0.894, 1);
+  puts("accent color passed");
+}
+
 int main(void) {
   g_setenv("GTK_A11Y", "test", TRUE);
   adw_init();
@@ -511,6 +533,7 @@ int main(void) {
   check_sheets();
   check_early_typing();
   check_startup_sheet();
+  check_accent();
   const char *text = "let a = 1;\n    let b = a + 1;\n\nprint(b)";
   OmniAdwNode *short_node = omni_adw_text_new(text);
   GtkWidget *label = short_node->widget;
