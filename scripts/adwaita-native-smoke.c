@@ -277,6 +277,22 @@ static void check_css_and_index_fast_paths(void) {
   puts("CSS batching, color scheme cache, widget index and idle wakeup passed");
 }
 
+static void check_list_icons(void) {
+  const char *labels[] = { "Warning", "Folder" };
+  const int32_t actions[] = { 0, 7 };
+  OmniAdwNode *list = omni_adw_plain_list_new(labels, actions, NULL, NULL, NULL, NULL, 2);
+  for (int i = 0; i < 2; i++) {
+    omni_adw_list_row_set_symbol(list, i, i ? "folder" : "exclamationmark.triangle");
+    GtkWidget *child = gtk_list_box_row_get_child(gtk_list_box_get_row_at_index(GTK_LIST_BOX(list->widget), i));
+    GtkWidget *box = GTK_IS_BUTTON(child) ? gtk_button_get_child(GTK_BUTTON(child)) : child;
+    assert(GTK_IS_BOX(box));
+    assert(GTK_IS_IMAGE(gtk_widget_get_first_child(box)));
+    assert(strcmp(gtk_label_get_text(GTK_LABEL(gtk_widget_get_last_child(box))), labels[i]) == 0);
+  }
+  release_node(list);
+  printf("list row icons with and without an action smoke passed\n");
+}
+
 static int32_t last_action;
 static void record_action(int32_t action_id, void *context) {
   (void)context;
@@ -473,6 +489,7 @@ int main(void) {
   check_root_layout();
   check_editing();
   check_programmatic_updates();
+  check_list_icons();
   check_sheets();
   check_early_typing();
   const char *text = "let a = 1;\n    let b = a + 1;\n\nprint(b)";
