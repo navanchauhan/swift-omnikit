@@ -479,6 +479,24 @@ static void check_early_typing(void) {
   puts("keys typed before a sheet is ready passed");
 }
 
+// A sheet asked for while the app starts, before it has a window.
+static void check_startup_sheet(void) {
+  OmniAdwApp *app = omni_adw_app_new("dev.omnikit.smoke", "Smoke", record_action, NULL, NULL, NULL, NULL);
+  assert(g_application_register(G_APPLICATION(app->application), NULL, NULL));
+  omni_adw_app_present_modal(app, entry_sheet("suggested", 5, 7), "Sheet");
+  assert(app->modal_dialog && !app->window);
+  g_application_activate(G_APPLICATION(app->application));
+  spin(500);
+  assert(gtk_widget_get_mapped(GTK_WIDGET(app->modal_dialog)));
+  assert(app_focused_native_text_widget(app));
+  // A second launch activates the app again and leaves the sheet alone.
+  g_application_activate(G_APPLICATION(app->application));
+  spin(100);
+  assert(gtk_widget_get_mapped(GTK_WIDGET(app->modal_dialog)));
+  omni_adw_app_free(app);
+  puts("sheet requested before the window exists passed");
+}
+
 int main(void) {
   g_setenv("GTK_A11Y", "test", TRUE);
   adw_init();
@@ -492,6 +510,7 @@ int main(void) {
   check_list_icons();
   check_sheets();
   check_early_typing();
+  check_startup_sheet();
   const char *text = "let a = 1;\n    let b = a + 1;\n\nprint(b)";
   OmniAdwNode *short_node = omni_adw_text_new(text);
   GtkWidget *label = short_node->widget;

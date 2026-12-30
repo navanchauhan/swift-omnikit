@@ -2816,6 +2816,7 @@ static void on_entry_changed(GtkEditable *editable, gpointer data);
 static void on_entry_activate(GtkEntry *entry, gpointer data);
 static void omni_app_commit_active_text(OmniAdwApp *app);
 static GtkWidget *find_first_entry_widget(GtkWidget *widget);
+static void show_modal_dialog(OmniAdwApp *app);
 static GtkWidget *find_focused_entry_widget(GtkWidget *widget);
 static const char *omni_symbolic_icon_name_for_label(const char *label);
 static const char *omni_accessible_label_for_symbolic_label(const char *label);
@@ -3850,6 +3851,7 @@ static void on_app_activate(GApplication *application, gpointer data) {
     app->present_settings_on_activate = FALSE;
     request_settings_refresh_and_present(app);
   }
+  if (app->modal_dialog && !gtk_widget_get_root(GTK_WIDGET(app->modal_dialog))) show_modal_dialog(app);
 }
 
 static void present_settings_window(OmniAdwApp *app) {
@@ -7783,6 +7785,33 @@ static gboolean update_presented_sheet_dialog(OmniAdwApp *app, OmniAdwNode *moda
   return TRUE;
 }
 
+// Shows the current sheet or alert. One requested before the window exists waits for activation.
+static void show_modal_dialog(OmniAdwApp *app) {
+  if (!app->window || !app->modal_dialog) return;
+  if (ADW_IS_ALERT_DIALOG(app->modal_dialog)) {
+    adw_dialog_present(app->modal_dialog, app->window);
+    omni_macos_accessibility_schedule(app);
+    return;
+  }
+  AdwDialog *dialog = app->modal_dialog;
+  GtkWidget *entry = find_first_entry_widget(app->modal_accessibility_root);
+  if (app->body_slot && !adw_style_manager_get_high_contrast(adw_style_manager_get_default())) {
+    gtk_widget_add_css_class(app->body_slot, "omni-sheet-backdrop");
+  }
+  // Connect first: presenting can map the field immediately.
+  if (entry) omni_modal_await_entry(app, entry, TRUE);
+  adw_dialog_present(dialog, app->window);
+  if (entry) {
+    int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(entry), "omni-action-id"));
+    if (action_id > 0) {
+      app->focused_action_id = action_id;
+      if (app->focus_callback) app->focus_callback(action_id, app->context);
+    }
+    adw_dialog_set_focus(dialog, entry);
+  }
+  omni_macos_accessibility_schedule_after_map(app);
+}
+
 static void present_sheet_dialog(OmniAdwApp *app, OmniAdwNode *modal) {
   AdwDialog *dialog = adw_dialog_new();
   adw_dialog_set_title(dialog, "Sheet");
@@ -7806,30 +7835,13 @@ static void present_sheet_dialog(OmniAdwApp *app, OmniAdwNode *modal) {
   GtkWidget *surface = omni_sheet_surface_new(fills_height);
   gtk_box_append(GTK_BOX(surface), modal->widget);
   modal->widget = NULL;
-  GtkWidget *sheet_entry = find_first_entry_widget(surface);
   adw_dialog_set_child(dialog, surface);
   g_object_set_data(G_OBJECT(dialog), "omni-sheet-content-widget", surface);
   app->modal_accessibility_root = surface;
 
   g_signal_connect(dialog, "close-attempt", G_CALLBACK(on_sheet_close_attempt), app);
   g_signal_connect(dialog, "closed", G_CALLBACK(on_sheet_closed), app);
-  if (app->window) {
-    if (app->body_slot && !adw_style_manager_get_high_contrast(adw_style_manager_get_default())) {
-      gtk_widget_add_css_class(app->body_slot, "omni-sheet-backdrop");
-    }
-    // Connect first: presenting can map the field immediately.
-    if (sheet_entry) omni_modal_await_entry(app, sheet_entry, TRUE);
-    adw_dialog_present(dialog, app->window);
-    if (sheet_entry) {
-      int action_id = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(sheet_entry), "omni-action-id"));
-      if (action_id > 0) {
-        app->focused_action_id = action_id;
-        if (app->focus_callback) app->focus_callback(action_id, app->context);
-      }
-      adw_dialog_set_focus(dialog, sheet_entry);
-    }
-    omni_macos_accessibility_schedule_after_map(app);
-  }
+  show_modal_dialog(app);
 }
 
 void omni_adw_app_present_modal(OmniAdwApp *app, OmniAdwNode *modal, const char *title) {
@@ -7859,10 +7871,7 @@ void omni_adw_app_present_modal(OmniAdwApp *app, OmniAdwNode *modal, const char 
 #if defined(__APPLE__)
   omni_macos_web_view_set_modal_occlusion(TRUE);
 #endif
-  if (app->window) {
-    adw_dialog_present(base_dialog, app->window);
-    omni_macos_accessibility_schedule(app);
-  }
+  show_modal_dialog(app);
   omni_adw_node_free(modal);
 }
 
