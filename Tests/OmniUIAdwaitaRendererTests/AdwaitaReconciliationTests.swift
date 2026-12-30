@@ -338,3 +338,20 @@ private func snapshot<V: View>(_ view: V) -> (tint: Color?, nodes: [SemanticNode
     #expect(AdwaitaNodeBuilder.accentCSS(for: .accentColor) == nil)
     #expect(AdwaitaNodeBuilder.accentCSS(for: Color(red: 1, green: 0, blue: 0)) == "#ff0000")
 }
+
+@MainActor
+@Test func urlFieldsKeepExactlyWhatWasTyped() throws {
+    final class Box { var value = "" }
+    let box = Box()
+    let field = TextField("Address", text: Binding(get: { box.value }, set: { box.value = $0 }))
+        .keyboardType(.URL)
+        .textContentType(.URL)
+    let runtime = _UIRuntime()
+    _ = runtime.semanticSnapshot(field, size: _Size(width: 80, height: 10))
+    runtime.focusNext()
+    let action = try #require(runtime.focusedActionRawID())
+    for text in ["gopher ", "gopher  history", "example.org/1/README"] {
+        runtime.replaceTextForRawActionID(action, previous: box.value, next: text)
+        #expect(box.value == text)
+    }
+}

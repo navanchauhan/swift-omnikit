@@ -6588,8 +6588,7 @@ struct _TextFieldConfigProbe: View {
     initial.click(x: 1, y: 0)
     initial.type("Ab C")
     let urlState = runtime.debugRender(_TextFieldConfigProbe(), size: _Size(width: 30, height: 8))
-    #expect(urlState.text.contains("abc"))
-    #expect(!urlState.text.contains("Ab C"))
+    #expect(urlState.text.contains("Ab C"))
 
     urlState.click(x: 1, y: 4)
     urlState.type("teh ")
