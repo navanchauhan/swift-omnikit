@@ -35,6 +35,7 @@ Scene `.defaultSize(width:height:)` metadata is read by `AdwaitaApp(scene:)` and
 
 - `@State`, `@Binding`, `@Environment`, `@AppStorage`, `@FocusState`, `@Namespace`, and `@Bindable` stay owned by OmniUICore's runtime and are re-read on each semantic render.
 - SwiftData wrappers (`@Query`, `modelContainer`, `modelContext`) stay owned by OmniUICore and SwiftData compatibility layers; the Adwaita backend renders the resulting semantic tree.
+- `ModelContainer` saves `@Model` objects to `$XDG_DATA_HOME/<app id>/default.store`, about half a second after a change, on `save()`, and on quit. `Sources/OmniUICore/SwiftDataStore.swift` describes the file. When two instances edit the same object, the last save wins, and each shows the other's changes only after a restart. Relationships, unique attributes and migration plans are not supported, and properties that are not `Codable` are reported and not saved.
 - Explicit `.id(...)` values are preserved in semantic node IDs so native renderers can use stable identity across rebuilds.
 - `ForEach(..., id:)` elements use stable ID-derived runtime path components and semantic identity wrappers, so row-local state remains attached to the same data ID when list data reorders.
 - `SemanticDiff` indexes previous and next semantic trees by stable ID and reports inserted, removed, updated, and reordered nodes.

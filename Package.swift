@@ -1073,6 +1073,15 @@ let package = Package(
             swiftSettings: commonSwiftSettings
         ),
         .testTarget(
+            name: "OmniSwiftDataTests",
+            dependencies: [
+                "OmniSwiftData",
+                "OmniUICore",
+                .product(name: "Testing", package: "swift-testing"),
+            ],
+            swiftSettings: commonSwiftSettings
+        ),
+        .testTarget(
             name: "OmniUIAdwaitaRendererTests",
             dependencies: [
                 "OmniUIAdwaitaRenderer",
