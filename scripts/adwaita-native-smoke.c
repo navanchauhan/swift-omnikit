@@ -277,6 +277,136 @@ static void check_css_and_index_fast_paths(void) {
   puts("CSS batching, color scheme cache, widget index and idle wakeup passed");
 }
 
+static int32_t last_action;
+static void record_action(int32_t action_id, void *context) {
+  (void)context;
+  last_action = action_id;
+}
+
+static char last_text[64];
+static void record_text(int32_t action_id, const char *value, void *context) {
+  (void)action_id;
+  (void)context;
+  g_strlcpy(last_text, value, sizeof(last_text));
+}
+
+static void spin(int milliseconds) {
+  gint64 deadline = g_get_monotonic_time() + milliseconds * 1000;
+  while (g_get_monotonic_time() < deadline) {
+    if (!g_main_context_iteration(NULL, FALSE)) g_usleep(1000);
+  }
+}
+
+static OmniAdwNode *named(OmniAdwNode *node, const char *id) {
+  omni_adw_node_set_metadata(node, id, NULL);
+  return node;
+}
+
+// A list row followed by a header whose button closes the sheet, like History.
+static OmniAdwNode *list_sheet(int row_id, int done_id) {
+  OmniAdwNode *sheet = named(omni_adw_box_new(1, 0), "sheet");
+  omni_adw_node_append(sheet, named(omni_adw_button_new("First entry", row_id), "sheet.row"));
+  OmniAdwNode *bar = named(omni_adw_box_new(0, 0), "sheet.bar");
+  omni_adw_node_append(bar, named(omni_adw_button_new("Done", done_id), "sheet.bar.done"));
+  omni_adw_node_append(sheet, bar);
+  return sheet;
+}
+
+static OmniAdwNode *entry_sheet(const char *text, int save_id, int entry_id) {
+  OmniAdwNode *sheet = named(omni_adw_box_new(1, 0), "sheet");
+  omni_adw_node_append(sheet, named(omni_adw_button_new("Cancel", 5), "sheet.cancel"));
+  if (save_id) omni_adw_node_append(sheet, named(omni_adw_button_new("Save", save_id), "sheet.save"));
+  omni_adw_node_append(sheet, named(omni_adw_entry_new("Title", text, entry_id), "sheet.title"));
+  return sheet;
+}
+
+static void check_sheets(void) {
+  GtkWidget *window = adw_window_new();
+  GtkWidget *body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_append(GTK_BOX(body), gtk_entry_new());
+  gtk_window_set_default_size(GTK_WINDOW(window), 700, 600);
+  adw_window_set_content(ADW_WINDOW(window), body);
+  OmniAdwApp app = { .window = window, .body_slot = body, .callback = record_action, .text_callback = record_text };
+  gtk_window_present(GTK_WINDOW(window));
+  spin(200);
+
+  // Rebuilding in full hands the first Done ID to a list row. Closing must not open the row.
+  omni_adw_app_present_modal(&app, list_sheet(15, 16), "Sheet");
+  omni_adw_app_present_modal(&app, list_sheet(16, 20), "Sheet");
+  last_action = 0;
+  adw_dialog_close(app.modal_dialog);
+  spin(500);
+  assert(last_action == 20);
+  assert(!app.modal_dialog);
+
+  // The same when only part of the sheet is replaced.
+  omni_adw_app_present_modal(&app, list_sheet(15, 16), "Sheet");
+  OmniAdwNode *bar = named(omni_adw_box_new(0, 0), "sheet.bar");
+  omni_adw_node_append(bar, named(omni_adw_button_new("Done", 21), "sheet.bar.done"));
+  assert(omni_adw_app_replace_node(&app, "sheet.bar", bar, 0) == 1);
+  last_action = 0;
+  adw_dialog_close(app.modal_dialog);
+  spin(500);
+  assert(last_action == 21);
+
+  // An alert's responses follow the latest build too.
+  OmniAdwNode *alert = named(omni_adw_box_new(1, 0), "alert");
+  omni_adw_node_append(alert, omni_adw_text_new("Delete?"));
+  omni_adw_node_append(alert, omni_adw_button_new("Delete", 30));
+  omni_adw_app_present_modal(&app, alert, "Alert");
+  assert(ADW_IS_ALERT_DIALOG(app.modal_dialog));
+  alert = named(omni_adw_box_new(1, 0), "alert");
+  omni_adw_node_append(alert, omni_adw_text_new("Delete both?"));
+  omni_adw_node_append(alert, omni_adw_button_new("Delete", 33));
+  omni_adw_app_present_modal(&app, alert, "Alert");
+  assert(strcmp(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(app.modal_dialog)), "Delete both?") == 0);
+  last_action = 0;
+  adw_dialog_close(app.modal_dialog);
+  spin(500);
+  assert(last_action == 33);
+
+  // Keys are held until the field can take them, then the suggested text is selected once.
+  omni_adw_app_present_modal(&app, entry_sheet("suggested", 0, 7), "Sheet");
+  assert(app.modal_awaiting_focus);
+  spin(600);
+  assert(!app.modal_awaiting_focus && !app.modal_replayed_key);
+  GtkWidget *entry = find_first_entry_widget(app.modal_accessibility_root);
+  assert(app_focused_native_text_widget(&app) == entry);
+  int start, end;
+  assert(gtk_editable_get_selection_bounds(GTK_EDITABLE(entry), &start, &end) && start == 0 && end == 9);
+
+  // Typing enables Save, which rebuilds the sheet and renumbers the field. The cursor stays.
+  gtk_editable_set_text(GTK_EDITABLE(entry), "Blog");
+  gtk_editable_set_position(GTK_EDITABLE(entry), 3);
+  assert(strcmp(last_text, "Blog") == 0);
+  omni_adw_app_present_modal(&app, entry_sheet("Blog", 7, 8), "Sheet");
+  GtkWidget *rebuilt = find_first_entry_widget(app.modal_accessibility_root);
+  spin(50);
+  assert(app_focused_native_text_widget(&app) == rebuilt);
+  assert(gtk_editable_get_position(GTK_EDITABLE(rebuilt)) == 3);
+  assert(!gtk_editable_get_selection_bounds(GTK_EDITABLE(rebuilt), &start, &end));
+  spin(300);
+  assert(gtk_editable_get_position(GTK_EDITABLE(rebuilt)) == 3);
+
+  // So does replacing only the part that holds the field.
+  OmniAdwNode *title = named(omni_adw_entry_new("Title", "Blog", 9), "sheet.title");
+  assert(omni_adw_app_replace_node(&app, "sheet.title", title, 0) == 1);
+  spin(50);
+  rebuilt = find_first_entry_widget(app.modal_accessibility_root);
+  assert(app_focused_native_text_widget(&app) == rebuilt);
+  assert(gtk_editable_get_position(GTK_EDITABLE(rebuilt)) == 3);
+
+  // A window update behind the sheet leaves its focus alone.
+  omni_adw_app_set_root_focused(&app, named(omni_adw_box_new(1, 0), "root"), 0);
+  assert(app_focused_native_text_widget(&app) == rebuilt);
+  last_action = 0;
+  adw_dialog_close(app.modal_dialog);
+  spin(500);
+  assert(last_action == 5);
+  gtk_window_destroy(GTK_WINDOW(window));
+  puts("sheet close actions, alert responses, field focus and cursor passed");
+}
+
 int main(void) {
   g_setenv("GTK_A11Y", "test", TRUE);
   adw_init();
@@ -287,6 +417,7 @@ int main(void) {
   check_root_layout();
   check_editing();
   check_programmatic_updates();
+  check_sheets();
   const char *text = "let a = 1;\n    let b = a + 1;\n\nprint(b)";
   OmniAdwNode *short_node = omni_adw_text_new(text);
   GtkWidget *label = short_node->widget;
